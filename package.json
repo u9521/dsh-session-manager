@@ -1,0 +1,77 @@
+{
+  "name": "dsh-session-manager",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Session management plugin for DeepSeek Harness (DSH): JSONL format upgrade, legacy generation cleanup, archived session cleanup, unreferenced attachment cleanup, in-place session rollback, and workspace search indexing with model search tools.",
+  "icon": "icon.svg",
+  "author": "u9521",
+  "license": "MIT",
+  "main": "./lib/index.js",
+  "files": [
+    "lib",
+    "locale",
+    "icon.svg",
+    "cordis.patch.yml",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "^0.3.0-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-modules",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-api-session-controller"
+      ]
+    }
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "session",
+    "session-manager"
+  ],
+  "exports": {
+    ".": "./lib/index.js",
+    "./query": "./lib/query.js",
+    "./query/locale/*.json": "./locale/query/*.json",
+    "./query/icon": "./icon.svg",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-agent": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-session": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-format": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-persistence": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-projection": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-query": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-workspace": "^0.3.0-rc.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/u9521/dsh-session-manager.git"
+  },
+  "homepage": "https://github.com/u9521/dsh-session-manager#readme",
+  "bugs": {
+    "url": "https://github.com/u9521/dsh-session-manager/issues"
+  }
+}

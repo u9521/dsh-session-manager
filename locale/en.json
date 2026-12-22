@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Session Manager",
+    "description": "Manage sessions: JSONL format upgrade, legacy generation cleanup, archived session cleanup, unreferenced attachment cleanup, in-place session rollback, and workspace search indexing with model search tools.",
+    "detail": "docs/DETAIL.md"
+  }
+}

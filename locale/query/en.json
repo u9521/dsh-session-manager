@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session Manager Search Engine",
+    "description": "Opt-in per-workspace SQLite FTS5 session search engine with Chinese word segmentation and title weighting, powering Session Manager's workspace search index and model search tools."
+  }
+}

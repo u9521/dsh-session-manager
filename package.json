@@ -1,0 +1,152 @@
+{
+  "name": "dsh-session-manager",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Session management plugin for DeepSeek Harness (DSH): JSONL format upgrade, legacy generation cleanup, archived session cleanup, unreferenced attachment cleanup, in-place session rollback, and workspace search indexing with model search tools.",
+  "icon": "icon.svg",
+  "author": "u9521",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/u9521/dsh-session-manager.git"
+  },
+  "homepage": "https://github.com/u9521/dsh-session-manager#readme",
+  "bugs": {
+    "url": "https://github.com/u9521/dsh-session-manager/issues"
+  },
+  "packageManager": "pnpm@12.26.0",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "files": [
+    "lib",
+    "locale",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh.md",
+    "docs/DETAIL.md",
+    "docs/DETAIL.zh.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "^0.3.0-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-modules",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-api-session-controller"
+      ]
+    }
+  },
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./query": {
+      "types": "./lib/types/query.d.ts",
+      "default": "./lib/query.js"
+    },
+    "./query/locale/*.json": "./locale/query/*.json",
+    "./query/icon": "./icon.svg",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "node scripts/build.mjs --check",
+    "test": "pnpm run test:node && pnpm run test:client",
+    "test:node": "node --test 'test/**/*.test.ts'",
+    "test:client": "vitest run",
+    "test:types": "tsc -p tsconfig.tests.json --pretty false",
+    "fmt": "prettier --write \"src/**/*.{ts,tsx}\" \"test/**/*.{ts,tsx}\" \"scripts/**/*.mjs\" \"tsdown.config.mjs\" \"vitest.config.mjs\" \"eslint.config.js\" \"*.json\" \"*.yml\" \"locale/**/*.json\"",
+    "fmt:check": "prettier --check \"src/**/*.{ts,tsx}\" \"test/**/*.{ts,tsx}\" \"scripts/**/*.mjs\" \"tsdown.config.mjs\" \"vitest.config.mjs\" \"eslint.config.js\" \"*.json\" \"*.yml\" \"locale/**/*.json\"",
+    "lint": "eslint src/ test/ scripts/ tsdown.config.mjs vitest.config.mjs eslint.config.js && pnpm run check && pnpm run test:types && pnpm run fmt:check",
+    "lint:fix": "eslint src/ test/ scripts/ tsdown.config.mjs vitest.config.mjs eslint.config.js --fix && pnpm run fmt"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "session",
+    "session-manager"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/dsh-agent": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-session": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-format": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-persistence": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-projection": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-query": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-workspace": "^0.3.0-rc.1"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-api-session-controller": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-api-terminal-controller": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-api-workspace-controller": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-attachment": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-client-locale": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-client-modules": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-client-store": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-client-ui-context-menu": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-client-ui-layout": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-client-ui-renderer": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-client-ui-sidebar": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-client-ui-slots": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-client-ui-workspace": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-error": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-jobs": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-schedule": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-scope": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-data": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-format": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-persistence": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-projection": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-query": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-title": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-storage": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-subagent": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-workspace": "0.3.0-rc.3",
+    "@deepseek-ai/schemastery": "~3.20.1",
+    "@eslint/js": "^9.39.5",
+    "@tanstack/react-virtual": "3.14.10",
+    "@testing-library/dom": "^10.4.1",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^26.6.2",
+    "@types/react": "~19.3.2",
+    "@types/react-dom": "^19.2.0",
+    "eslint": "^9.39.5",
+    "globals": "^17.13.0",
+    "jsdom": "^31.2.0",
+    "prettier": "^3.9.9",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsdown": "^0.23.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.71.2",
+    "vitest": "^4.1.11",
+    "zod": "^4.6.6"
+  }
+}

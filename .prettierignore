@@ -1,0 +1,9 @@
+# Build output
+lib/
+
+# Dependencies / VCS / lockfiles / prose
+node_modules/
+.git/
+*lock*
+*.md
+LICENSE

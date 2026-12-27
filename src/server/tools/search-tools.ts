@@ -3,11 +3,23 @@
  * and Cordis `sessionSearchTools` service.
  *
  * Registers 6 read-only tools through {@link ScopedAgentToolRegistry} and
- * `ctx.tools.include(registry)` without importing `@deepseek-ai/dsh-tools`
- * or `@deepseek-ai/dsh-system-prompt`.
+ * `ctx.tools.include(registry)`.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import type { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SurfaceOp } from '@deepseek-ai/dsh-session'
+import type { SessionLineageNode } from '@deepseek-ai/dsh-session-query'
+import type {
+  AssembleContext,
+  SystemPrompt,
+} from '@deepseek-ai/dsh-system-prompt'
+import type {
+  ToolDefinition,
+  ToolRunContext,
+  ToolsService,
+} from '@deepseek-ai/dsh-tools'
+import type { Workspace, WorkspaceRegistry } from '@deepseek-ai/dsh-workspace'
 import {
   MAX_MATCHES_PER_SESSION,
   UNGROUPED_WORKSPACE_ID,
@@ -32,11 +44,7 @@ import {
   parseSearchQueryCore,
 } from '../query/tokenizer-core.ts'
 import { getWorkspaceSearchController } from '../routes.ts'
-import {
-  ScopedAgentToolRegistry,
-  type ToolDefinitionLike,
-  type ToolRunContextLike,
-} from './agent-registry.ts'
+import { ScopedAgentToolRegistry } from './agent-registry.ts'
 import {
   SearchToolPolicyStore,
   resolveEffectiveToolPolicy,
@@ -82,7 +90,7 @@ export const CURRENT_SESSION_ONLY_HINT =
   'Indexing is not enabled for the current workspace, so only the current session history can be searched. Omit session_id to search the current session, or enable indexing for this workspace in Session Manager.'
 
 const TEXT_OUTPUT = {
-  schema: { type: 'string' },
+  schema: { type: 'string' as const },
   render: (_args: unknown, value: unknown) => [
     { type: 'text' as const, text: String(value) },
   ],
@@ -316,194 +324,8 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-interface SessionEventLike {
-  readonly seq: number
-  readonly type: string
-  readonly time?: number
-  readonly data?: unknown
-  readonly surfaceOp?: {
-    readonly op?: string
-    readonly target?: unknown
-    readonly startSeq?: number
-    readonly endSeq?: number
-  }
-  readonly source?: unknown
-  readonly [key: string]: unknown
-}
-
-interface SessionHeaderLike {
-  readonly id: string
-  readonly cwd?: string
-  readonly createdAt?: number
-  readonly parentSession?: string
-  readonly origin?: string
-}
-
-interface SessionLike {
-  readonly id?: string
-  readonly header: SessionHeaderLike
-  readonly events?: readonly SessionEventLike[]
-  readonly log?:
-    | readonly SessionEventLike[]
-    | { readonly events?: readonly SessionEventLike[] }
-  readEvents?(): readonly SessionEventLike[]
-}
-
-interface AgentLike {
-  readonly session: SessionLike
-}
-
-interface TurnBoundaryLike {
-  readonly openTurnStartSeq?: number | null
-  readonly lastStepStartSeq?: number | null
-}
-
-interface AgentsServiceLike {
-  list?(): readonly AgentLike[]
-  turnBoundaryOf?(session: SessionLike): TurnBoundaryLike | undefined
-}
-
-interface ToolsServiceLike {
-  include?(
-    registry: Pick<ScopedAgentToolRegistry, 'get' | 'getAll'>,
-  ): (() => void) | void
-}
-
-interface AssembleContextLike {
-  readonly session?: SessionLike
-  readonly scope?: unknown
-}
-
-interface SystemPromptServiceLike {
-  section?(def: {
-    readonly name: string
-    readonly order: number
-    readonly interpolate?: boolean
-    readonly text: string | ((context: AssembleContextLike) => string)
-    readonly retirement?: string
-  }): (() => void) | void
-}
-
-interface WorkspaceLike {
-  readonly id: string
-  readonly title?: string | null
-  readonly path?: string | null
-  readonly sessionIds?: readonly string[]
-}
-
-interface WorkspaceRegistryLike {
-  readonly archivedSessionIds?: readonly string[]
-  list?(): readonly WorkspaceLike[]
-}
-
-interface SessionQueryLike {
-  traceSession?(
-    sessionId: string,
-    signal?: AbortSignal,
-  ): Promise<LineageTraceLike>
-  traceEvent?(
-    input: { sessionId: string; seq: number },
-    signal?: AbortSignal,
-  ): Promise<EventTraceLike>
-  readEvent?(
-    input: { sessionId: string; seq: number; before?: number; after?: number },
-    signal?: AbortSignal,
-  ): Promise<EventWindowLike>
-}
-
-interface SessionRecordLike {
-  readonly header: SessionHeaderLike
-  readonly live?: boolean
-  readonly persisted?: boolean
-}
-
-interface LineageNodeLike {
-  readonly record: SessionRecordLike
-  readonly children?: readonly LineageNodeLike[]
-}
-
-interface LineageTraceLike {
-  readonly target: SessionRecordLike
-  readonly ancestors?: readonly SessionRecordLike[]
-  readonly descendants?: readonly LineageNodeLike[]
-  readonly complete?: boolean
-}
-
-interface EventTraceLike {
-  readonly session?: SessionHeaderLike
-  readonly target: {
-    readonly seq: number
-    readonly type: string
-    readonly surface?: string
-    readonly time?: number
-  }
-  readonly replacedBy?: number | null
-  readonly replacementChain?: readonly number[]
-  readonly replacedEventSeqs?: readonly number[]
-  readonly sourceEventSeqs?: readonly number[]
-  readonly derivedEventSeqs?: readonly number[]
-}
-
-interface EventWindowLike {
-  readonly session?: SessionHeaderLike
-  readonly target: SessionEventLike
-  readonly events: readonly SessionEventLike[]
-}
-
-interface SessionsServiceLike {
-  get?(id: string): SessionLike | undefined
-}
-
-interface SessionPersistenceLike {
-  stat?(id: string): Promise<{ readonly header: SessionHeaderLike } | undefined>
-}
-
-interface SessionTitleLike {
-  get?(session: SessionLike): { readonly title?: string } | undefined
-}
-
-function optionalService<T>(ctx: Context, name: string): T | undefined {
-  const getter = (ctx as { get?: (key: string) => unknown }).get
-  if (typeof getter === 'function') {
-    try {
-      const val = getter.call(ctx, name)
-      if (val !== undefined) return val as T
-    } catch {
-      // Fall back to direct property access if the getter throws.
-    }
-  }
-  try {
-    return (ctx as unknown as Record<string, unknown>)[name] as T | undefined
-  } catch {
-    return undefined
-  }
-}
-
-function sessionIdOf(session: SessionLike): string {
+function sessionIdOf(session: Session): string {
   return String(session.header?.id ?? session.id ?? '')
-}
-
-function readSessionEvents(session: SessionLike): readonly SessionEventLike[] {
-  if (Array.isArray(session.events)) return session.events
-  if (typeof session.readEvents === 'function') {
-    try {
-      const events = session.readEvents()
-      if (Array.isArray(events)) return events
-    } catch {
-      // Fall back to alternate event sources if readEvents throws.
-    }
-  }
-  const log = session.log
-  if (Array.isArray(log)) return log
-  if (
-    log !== undefined &&
-    typeof log === 'object' &&
-    'events' in log &&
-    Array.isArray(log.events)
-  ) {
-    return log.events
-  }
-  return []
 }
 
 function parseOptionalIntInRange(
@@ -602,7 +424,7 @@ function truncateUtf8(
   return text.slice(0, low) + suffix
 }
 
-function extractEventText(event: SessionEventLike): string {
+function extractEventText(event: SessionEvent): string {
   const data = event.data
   if (typeof data === 'string') return data
   if (typeof data !== 'object' || data === null) return ''
@@ -678,73 +500,25 @@ const SURFACE_EVENT_TYPES: ReadonlySet<string> = new Set([
   'tool/result',
 ])
 
-interface SurfaceOpLike {
-  readonly op?: string
-  readonly target?: unknown
-  readonly startSeq?: number
-  readonly endSeq?: number
-}
-
-function surfaceOpOfEvent(event: SessionEventLike): SurfaceOpLike | undefined {
-  if (typeof event.surfaceOp === 'object' && event.surfaceOp !== null) {
-    return event.surfaceOp as SurfaceOpLike
-  }
-  const data = event.data
-  if (typeof data === 'object' && data !== null) {
-    const nested = (data as Record<string, unknown>).surfaceOp
-    if (typeof nested === 'object' && nested !== null) {
-      return nested as SurfaceOpLike
-    }
-  }
+function surfaceOpOfEvent(event: SessionEvent): SurfaceOp | undefined {
+  const value = (event as { readonly surfaceOp?: unknown }).surfaceOp
+  if (value === 'append') return 'append'
+  if (typeof value === 'object' && value !== null) return value as SurfaceOp
   return undefined
 }
 
 function computeEventSurfaces(
-  events: readonly SessionEventLike[],
+  events: readonly SessionEvent[],
 ): Map<number, SearchEventSurface> {
-  const explicitShadowed = new Set<number>()
-  const replaceIntervals: Array<{
-    startSeq: number
-    endSeq: number
-    replaceSeq: number
-  }> = []
+  const shadowed = new Set<number>()
   for (const event of events) {
     const surfaceOp = surfaceOpOfEvent(event)
-    if (surfaceOp?.op !== 'replace') continue
+    if (typeof surfaceOp !== 'object' || surfaceOp.op !== 'replace') continue
     const replaceSeq = Number(event.seq)
-    if (
-      typeof surfaceOp.startSeq === 'number' &&
-      Number.isFinite(surfaceOp.startSeq) &&
-      typeof surfaceOp.endSeq === 'number' &&
-      Number.isFinite(surfaceOp.endSeq) &&
-      surfaceOp.startSeq <= surfaceOp.endSeq
-    ) {
-      replaceIntervals.push({
-        startSeq: surfaceOp.startSeq,
-        endSeq: surfaceOp.endSeq,
-        replaceSeq,
-      })
-    }
-    const target = surfaceOp.target
-    if (Array.isArray(target)) {
-      for (const t of target) {
-        if (typeof t === 'number' && Number.isFinite(t)) {
-          explicitShadowed.add(t)
-        }
-      }
-    } else if (typeof target === 'number' && Number.isFinite(target)) {
-      explicitShadowed.add(target)
-    }
-    const data = event.data
-    if (typeof data === 'object' && data !== null) {
-      const rec = data as Record<string, unknown>
-      if (Array.isArray(rec.replacedEventSeqs)) {
-        for (const t of rec.replacedEventSeqs) {
-          if (typeof t === 'number' && Number.isFinite(t)) {
-            explicitShadowed.add(t)
-          }
-        }
-      }
+    const from = Number(surfaceOp.startSeq)
+    const to = Number(surfaceOp.endSeq)
+    for (let seq = from; seq <= to && seq < replaceSeq; seq += 1) {
+      shadowed.add(seq)
     }
   }
 
@@ -752,15 +526,7 @@ function computeEventSurfaces(
   for (const event of events) {
     const seq = Number(event.seq)
     const isSurfaceEvent = SURFACE_EVENT_TYPES.has(event.type)
-    const inReplaceInterval =
-      isSurfaceEvent &&
-      replaceIntervals.some(
-        (range) =>
-          seq >= range.startSeq &&
-          seq <= range.endSeq &&
-          seq < range.replaceSeq,
-      )
-    if (explicitShadowed.has(seq) || inReplaceInterval) {
+    if (isSurfaceEvent && shadowed.has(seq)) {
       map.set(seq, 'shadowed')
     } else if (isSurfaceEvent) {
       map.set(seq, 'current')
@@ -771,42 +537,28 @@ function computeEventSurfaces(
   return map
 }
 
-function eventHasCompactionMarker(event: SessionEventLike): boolean {
-  if (
-    event.type === 'compaction/end' ||
-    event.type === 'compaction/checkpoint'
-  ) {
+function eventHasCompactionMarker(event: SessionEvent): boolean {
+  const type = String(event.type)
+  if (type === 'compaction/end' || type === 'compaction/checkpoint') {
     return true
   }
-  if (event.type === 'user/message') {
-    const op =
-      event.surfaceOp?.op ??
-      (typeof event.data === 'object' && event.data !== null
-        ? (
-            (event.data as Record<string, unknown>).surfaceOp as
-              { op?: string } | undefined
-          )?.op
-        : undefined)
-    if (op === 'replace') return true
+  if (type === 'user/message') {
+    const op = surfaceOpOfEvent(event)
+    if (typeof op === 'object' && op.op === 'replace') return true
   }
   return false
 }
 
-function isCompactionSummaryEvent(
-  event: SessionEventLike,
-  text: string,
-): boolean {
-  if (event.type === 'compaction/summary') return true
+function isCompactionSummaryEvent(event: SessionEvent, text: string): boolean {
+  if (String(event.type) === 'compaction/summary') return true
   if (text.includes('<compacted-summary>')) return true
   const data =
     typeof event.data === 'object' && event.data !== null
-      ? (event.data as Record<string, unknown>)
+      ? (event.data as unknown as Record<string, unknown>)
       : undefined
   if (event.type === 'user/message') {
-    const op =
-      event.surfaceOp?.op ??
-      (data?.surfaceOp as { op?: string } | undefined)?.op
-    if (op === 'replace') return true
+    const op = surfaceOpOfEvent(event)
+    if (typeof op === 'object' && op.op === 'replace') return true
   }
   if (data !== undefined) {
     if (data.isCompactionCheckpoint === true) return true
@@ -873,7 +625,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
   private readonly ctx: Context
   readonly policyStore: SearchToolPolicyStore
   readonly registry: ScopedAgentToolRegistry
-  private readonly activeAgents = new Set<AgentLike>()
+  private readonly activeAgents = new Set<Agent>()
   private readonly compactedSessions = new Set<string>()
   private readonly externalPanelHosts = new Set<string>()
   private readonly hostListeners = new Set<
@@ -892,7 +644,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     this.policyStore = policyStore
     this.registry = new ScopedAgentToolRegistry({
       onMissingScope: (scope) => {
-        if (!this.disposed && isAgentLike(scope)) {
+        if (!this.disposed && isAgent(scope)) {
           this.activeAgents.add(scope)
           this.refreshAgent(scope)
         }
@@ -913,10 +665,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     )
 
     // Storage domain (primary + late attachment).
-    const initialStorage = optionalService<DomainFacility>(
-      this.ctx,
-      'storageDomain',
-    )
+    const initialStorage = this.ctx.get('storageDomain')
     if (initialStorage !== undefined) {
       void this.policyStore
         .attachStorageDomain(initialStorage)
@@ -924,14 +673,14 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
         .catch(() => {})
     }
     this.injectOptional(['storageDomain'], (childCtx) => {
-      const service = optionalService<DomainFacility>(childCtx, 'storageDomain')
+      const service = childCtx.get('storageDomain')
       if (service !== undefined) {
         void this.policyStore
           .attachStorageDomain(service)
           .then(() => this.refreshAllAgents())
           .catch(() => {})
       }
-      childCtx.effect?.(
+      childCtx.effect(
         () => () => {
           this.policyStore.detachStorageDomain(service)
         },
@@ -940,13 +689,11 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     })
 
     // Tool registry inclusion (optional host service).
-    this.attachToolsService(
-      optionalService<ToolsServiceLike>(this.ctx, 'tools'),
-    )
+    this.attachToolsService(this.ctx.get('tools'))
     this.injectOptional(['tools'], (childCtx) => {
-      const service = optionalService<ToolsServiceLike>(childCtx, 'tools')
+      const service = childCtx.get('tools')
       this.attachToolsService(service)
-      childCtx.effect?.(
+      childCtx.effect(
         () => () => {
           this.detachToolsService()
         },
@@ -955,16 +702,11 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     })
 
     // Dynamic system prompt section (optional host service).
-    this.attachSystemPrompt(
-      optionalService<SystemPromptServiceLike>(this.ctx, 'systemPrompt'),
-    )
+    this.attachSystemPrompt(this.ctx.get('systemPrompt'))
     this.injectOptional(['systemPrompt'], (childCtx) => {
-      const service = optionalService<SystemPromptServiceLike>(
-        childCtx,
-        'systemPrompt',
-      )
+      const service = childCtx.get('systemPrompt')
       this.attachSystemPrompt(service)
-      childCtx.effect?.(
+      childCtx.effect(
         () => () => {
           this.detachSystemPrompt()
         },
@@ -977,7 +719,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     this.injectOptional(['sessionQuery'], (childCtx) => {
       this.attachIndexStateListener()
       this.refreshAllAgents()
-      childCtx.effect?.(
+      childCtx.effect(
         () => () => {
           this.detachIndexStateListener()
           this.refreshAllAgents()
@@ -992,53 +734,19 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
       this.refreshAllAgents()
     })
 
-    const on = (
-      this.ctx as {
-        on?: (
-          event: string,
-          listener: (...args: unknown[]) => void,
-        ) => (() => void) | void
-      }
-    ).on
-    if (typeof on === 'function') {
-      const unsubCreated = on.call(
-        this.ctx,
-        'agent/created',
-        (payload: unknown) => {
-          const agent = extractAgentFromEventPayload(payload)
-          if (agent !== undefined) {
-            this.activeAgents.add(agent)
-            this.refreshAgent(agent)
-          }
-        },
-      )
-      if (typeof unsubCreated === 'function') this.disposers.push(unsubCreated)
-
-      const unsubDisposed = on.call(
-        this.ctx,
-        'agent/disposed',
-        (payload: unknown) => {
-          const agent = extractAgentFromEventPayload(payload)
-          if (agent !== undefined) {
-            this.activeAgents.delete(agent)
-            this.registry.delete(agent)
-          }
-        },
-      )
-      if (typeof unsubDisposed === 'function')
-        this.disposers.push(unsubDisposed)
-
-      const unsubSessionEvent = on.call(
-        this.ctx,
-        'session/event',
-        (session: unknown, event: unknown) => {
-          this.handleSessionEvent(session, event)
-        },
-      )
-      if (typeof unsubSessionEvent === 'function') {
-        this.disposers.push(unsubSessionEvent)
-      }
-    }
+    this.disposers.push(
+      this.ctx.on('agent/created', ({ agent }) => {
+        this.activeAgents.add(agent)
+        this.refreshAgent(agent)
+      }),
+      this.ctx.on('agent/disposed', ({ agent }) => {
+        this.activeAgents.delete(agent)
+        this.registry.delete(agent)
+      }),
+      this.ctx.on('session/event', (session, event) => {
+        this.handleSessionEvent(session, event)
+      }),
+    )
 
     // Seed visibility for any agents already alive when mounted.
     this.refreshAllAgents()
@@ -1048,32 +756,23 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     deps: string[],
     callback: (childCtx: Context) => void,
   ): void {
-    const injectFn = (
-      this.ctx as {
-        inject?: (d: string[], cb: (c: Context) => void) => unknown
-      }
-    ).inject
-    if (typeof injectFn !== 'function') return
     try {
-      const fiber = injectFn.call(this.ctx, deps, callback) as
-        { dispose?: () => void } | (() => void) | undefined
-      if (typeof fiber === 'function') {
-        this.disposers.push(fiber)
-      } else if (fiber && typeof fiber.dispose === 'function') {
-        this.disposers.push(() => fiber.dispose?.())
-      }
+      const fiber = this.ctx.inject(deps, callback)
+      this.disposers.push(() => {
+        void fiber.dispose()
+      })
     } catch {
       // Optional injection is best-effort; tools work without it.
     }
   }
 
-  private attachToolsService(service: ToolsServiceLike | undefined): void {
-    if (service === undefined || typeof service.include !== 'function') return
+  private attachToolsService(service: ToolsService | undefined): void {
+    if (service === undefined) return
     if (this.toolsIncluded || this.toolsUnsub !== undefined) return
     this.toolsIncludeAttempted = true
     try {
       const unsub = service.include(this.registry)
-      this.toolsUnsub = typeof unsub === 'function' ? unsub : undefined
+      this.toolsUnsub = unsub
       this.toolsIncluded = true
       this.refreshAllAgents()
     } catch (error) {
@@ -1106,10 +805,8 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     }
   }
 
-  private attachSystemPrompt(
-    service: SystemPromptServiceLike | undefined,
-  ): void {
-    if (service === undefined || typeof service.section !== 'function') return
+  private attachSystemPrompt(service: SystemPrompt | undefined): void {
+    if (service === undefined) return
     if (this.promptUnsub !== undefined) return
     try {
       const unsub = service.section({
@@ -1118,7 +815,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
         interpolate: false,
         text: (assembleCtx) => this.buildPromptText(assembleCtx),
       })
-      this.promptUnsub = typeof unsub === 'function' ? unsub : undefined
+      this.promptUnsub = unsub
     } catch {
       // Prompt section registration is best-effort; tools remain usable.
     }
@@ -1139,7 +836,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
   private attachIndexStateListener(): void {
     this.detachIndexStateListener()
     const controller = getWorkspaceSearchController(this.ctx)
-    if (typeof controller?.onIndexStateChanged === 'function') {
+    if (controller !== undefined) {
       this.indexStateUnsub = controller.onIndexStateChanged(() => {
         this.refreshAllAgents()
       })
@@ -1169,7 +866,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     ) {
       return
     }
-    const targetId = isSessionLike(session) ? sessionIdOf(session) : undefined
+    const targetId = isSession(session) ? sessionIdOf(session) : undefined
     if (
       eventType === 'compaction/end' &&
       targetId !== undefined &&
@@ -1300,10 +997,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
 
   getPolicyStatus(): SearchToolPolicyStatusResult {
     const enabledIds = this.getEnabledWorkspaceIdSet()
-    const registry = optionalService<WorkspaceRegistryLike>(
-      this.ctx,
-      'workspaceRegistry',
-    )
+    const registry = this.ctx.get('workspaceRegistry')
     const seen = new Set<string>()
     const workspaces: SearchToolWorkspacePolicyEntry[] = []
     for (const ws of safeListWorkspaces(registry)) {
@@ -1383,8 +1077,9 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     }
   }
 
-  refreshAgent(agent: AgentLike): void {
+  refreshAgent(agent: Agent): void {
     if (this.disposed) return
+    void this.detectCompaction(agent.session)
     const sessionId = sessionIdOf(agent.session)
     const workspaceId = this.resolveWorkspaceIdForSessionSync(agent.session)
     const effective = this.resolveEffective(sessionId, workspaceId)
@@ -1437,7 +1132,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
   // Dynamic system prompt section
   // --------------------------------------------------------------------------
 
-  buildPromptText(assembleCtx: AssembleContextLike | undefined): string {
+  buildPromptText(assembleCtx: AssembleContext | undefined): string {
     if (this.toolsIncludeAttempted && !this.toolsIncluded) return ''
     const session = this.resolveSessionFromAssembleContext(assembleCtx)
     if (session === undefined) return ''
@@ -1480,33 +1175,51 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
   }
 
   private resolveSessionFromAssembleContext(
-    assembleCtx: AssembleContextLike | undefined,
-  ): SessionLike | undefined {
+    assembleCtx: AssembleContext | undefined,
+  ): Session | undefined {
     if (assembleCtx === undefined) return undefined
-    if (isSessionLike(assembleCtx.session)) return assembleCtx.session
-    if (isAgentLike(assembleCtx.scope)) return assembleCtx.scope.session
+    if (isSession(assembleCtx.session)) return assembleCtx.session
+    if (isAgent(assembleCtx.scope)) return assembleCtx.scope.session
     return undefined
   }
 
-  private hasCompaction(session: SessionLike): boolean {
+  private hasCompaction(session: Session): boolean {
     const id = sessionIdOf(session)
     if (this.compactedSessions.has(id)) return true
-    for (const event of readSessionEvents(session)) {
-      if (eventHasCompactionMarker(event)) {
-        this.compactedSessions.add(id)
-        return true
-      }
+    const surface = (
+      session as { readonly surface?: { readonly replaceGeneration?: number } }
+    ).surface
+    if ((surface?.replaceGeneration ?? 0) > 0) {
+      this.compactedSessions.add(id)
+      return true
     }
     return false
+  }
+
+  private async detectCompaction(session: Session): Promise<void> {
+    const id = sessionIdOf(session)
+    if (this.compactedSessions.has(id)) return
+    try {
+      for (const event of await session.readEvents()) {
+        if (eventHasCompactionMarker(event)) {
+          this.compactedSessions.add(id)
+          return
+        }
+      }
+    } catch {
+      // Compaction detection is advisory.
+    }
   }
 
   // --------------------------------------------------------------------------
   // Anti-self-reference boundary
   // --------------------------------------------------------------------------
 
-  computeCurrentTurnStartSeq(session: SessionLike): number | undefined {
-    const agents = optionalService<AgentsServiceLike>(this.ctx, 'agents')
-    if (typeof agents?.turnBoundaryOf === 'function') {
+  async computeCurrentTurnStartSeq(
+    session: Session,
+  ): Promise<number | undefined> {
+    const agents = this.ctx.get('agents')
+    if (agents !== undefined) {
       try {
         const boundary = agents.turnBoundaryOf(session)
         if (
@@ -1526,7 +1239,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
       }
     }
 
-    const events = readSessionEvents(session)
+    const events = await session.readEvents()
     let sawTurnEnd = false
     let sawStepEnd = false
     let openStepStart: number | undefined
@@ -1552,13 +1265,13 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
   // Workspace & agent helpers
   // --------------------------------------------------------------------------
 
-  private collectAgents(): AgentLike[] {
-    const seen = new Set<AgentLike>()
-    const agents = optionalService<AgentsServiceLike>(this.ctx, 'agents')
-    if (typeof agents?.list === 'function') {
+  private collectAgents(): Agent[] {
+    const seen = new Set<Agent>()
+    const agents = this.ctx.get('agents')
+    if (agents !== undefined) {
       try {
         for (const agent of agents.list()) {
-          if (isAgentLike(agent)) seen.add(agent)
+          if (isAgent(agent)) seen.add(agent)
         }
       } catch {
         // Fall back to tracked agents when listing fails.
@@ -1572,7 +1285,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
 
   private getEnabledWorkspaceIdSet(): Set<string> {
     const controller = getWorkspaceSearchController(this.ctx)
-    if (typeof controller?.getEnabledWorkspaceIds === 'function') {
+    if (controller !== undefined) {
       try {
         return new Set(controller.getEnabledWorkspaceIds())
       } catch {
@@ -1586,10 +1299,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     enabledIds: ReadonlySet<string>,
   ): PolicyWorkspaceState[] {
     const ids = new Set<string>(enabledIds)
-    const registry = optionalService<WorkspaceRegistryLike>(
-      this.ctx,
-      'workspaceRegistry',
-    )
+    const registry = this.ctx.get('workspaceRegistry')
     for (const ws of safeListWorkspaces(registry)) {
       ids.add(String(ws.id))
     }
@@ -1606,10 +1316,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
 
   private workspaceTitleMap(): Map<string, string | null> {
     const map = new Map<string, string | null>()
-    const registry = optionalService<WorkspaceRegistryLike>(
-      this.ctx,
-      'workspaceRegistry',
-    )
+    const registry = this.ctx.get('workspaceRegistry')
     for (const ws of safeListWorkspaces(registry)) {
       map.set(String(ws.id), ws.title ?? null)
     }
@@ -1617,10 +1324,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
   }
 
   private archivedIdSet(): Set<string> {
-    const registry = optionalService<WorkspaceRegistryLike>(
-      this.ctx,
-      'workspaceRegistry',
-    )
+    const registry = this.ctx.get('workspaceRegistry')
     const set = new Set<string>()
     for (const id of registry?.archivedSessionIds ?? []) {
       set.add(String(id))
@@ -1628,30 +1332,16 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     return set
   }
 
-  private resolveWorkspaceIdForSessionSync(session: SessionLike): string {
-    return this.resolveWorkspaceIdFromHeader(
-      sessionIdOf(session),
-      session.header?.cwd,
-    )
+  private resolveWorkspaceIdForSessionSync(session: Session): string {
+    return this.resolveWorkspaceIdFromHeader(sessionIdOf(session))
   }
 
-  private resolveWorkspaceIdFromHeader(
-    sessionId: string,
-    cwd: string | undefined,
-  ): string {
-    const registry = optionalService<WorkspaceRegistryLike>(
-      this.ctx,
-      'workspaceRegistry',
-    )
+  private resolveWorkspaceIdFromHeader(sessionId: string): string {
+    const registry = this.ctx.get('workspaceRegistry')
     const workspaces = safeListWorkspaces(registry)
     for (const ws of workspaces) {
       if (ws.sessionIds?.some((id) => String(id) === sessionId)) {
         return String(ws.id)
-      }
-    }
-    if (cwd !== undefined && cwd.length > 0) {
-      for (const ws of workspaces) {
-        if (ws.path === cwd) return String(ws.id)
       }
     }
     return UNGROUPED_WORKSPACE_ID
@@ -1660,22 +1350,19 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
   private async resolveWorkspaceIdForSessionId(
     sessionId: string,
   ): Promise<string> {
-    const sessions = optionalService<SessionsServiceLike>(this.ctx, 'sessions')
-    const live = sessions?.get?.(sessionId)
+    const sessions = this.ctx.get('sessions')
+    const live = sessions?.get?.(SessionId(sessionId))
     if (live !== undefined) {
       return this.resolveWorkspaceIdForSessionSync(live)
     }
-    const byRegistry = this.resolveWorkspaceIdFromHeader(sessionId, undefined)
+    const byRegistry = this.resolveWorkspaceIdFromHeader(sessionId)
     if (byRegistry !== UNGROUPED_WORKSPACE_ID) return byRegistry
-    const persistence = optionalService<SessionPersistenceLike>(
-      this.ctx,
-      'sessionPersistence',
-    )
-    if (typeof persistence?.stat === 'function') {
+    const persistence = this.ctx.get('sessionPersistence')
+    if (persistence !== undefined) {
       try {
-        const stat = await persistence.stat(sessionId)
+        const stat = await persistence.stat(SessionId(sessionId))
         if (stat !== undefined) {
-          return this.resolveWorkspaceIdFromHeader(sessionId, stat.header.cwd)
+          return this.resolveWorkspaceIdFromHeader(sessionId)
         }
       } catch {
         // Fall back to ungrouped when persistence stat fails.
@@ -1684,9 +1371,9 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     return UNGROUPED_WORKSPACE_ID
   }
 
-  private callerSessionOf(exec: ToolRunContextLike): SessionLike {
+  private callerSessionOf(exec: ToolRunContext): Session {
     const agent = exec.agent
-    if (isAgentLike(agent)) return agent.session
+    if (isAgent(agent)) return agent.session
     throw new Error('search tools require an active Agent caller')
   }
 
@@ -1703,10 +1390,10 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
   }
 
   private titleForLiveSession(sessionId: string): string | null {
-    const sessions = optionalService<SessionsServiceLike>(this.ctx, 'sessions')
-    const live = sessions?.get?.(sessionId)
+    const sessions = this.ctx.get('sessions')
+    const live = sessions?.get?.(SessionId(sessionId))
     if (live === undefined) return null
-    const titles = optionalService<SessionTitleLike>(this.ctx, 'sessionTitle')
+    const titles = this.ctx.get('sessionTitle')
     try {
       return titles?.get?.(live)?.title ?? null
     } catch {
@@ -1719,7 +1406,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
   // --------------------------------------------------------------------------
 
   private registerAllTools(): void {
-    const tools: ToolDefinitionLike[] = [
+    const tools: ToolDefinition[] = [
       {
         name: 'session_search',
         host: 'independent',
@@ -1824,7 +1511,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
 
   private async executeSessionSearch(
     rawArgs: unknown,
-    exec: ToolRunContextLike,
+    exec: ToolRunContext,
   ): Promise<string> {
     const args = assertObjectArgs(rawArgs)
     const caller = this.callerSessionOf(exec)
@@ -1907,7 +1594,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
 
   private async executeSessionEventSearch(
     rawArgs: unknown,
-    exec: ToolRunContextLike,
+    exec: ToolRunContext,
   ): Promise<string> {
     const args = assertObjectArgs(rawArgs)
     const caller = this.callerSessionOf(exec)
@@ -1953,7 +1640,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     const controller = getWorkspaceSearchController(this.ctx)
 
     if (isSelf) {
-      const currentTurnStartSeq = this.computeCurrentTurnStartSeq(caller)
+      const currentTurnStartSeq = await this.computeCurrentTurnStartSeq(caller)
       const maxSeqExclusive =
         seqTo !== undefined
           ? currentTurnStartSeq !== undefined
@@ -1961,7 +1648,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
             : seqTo + 1
           : currentTurnStartSeq
 
-      if (typeof controller?.searchSessionEventsForTool === 'function') {
+      if (controller?.searchSessionEventsForTool !== undefined) {
         const res: AdvancedSearchEventsResult =
           await controller.searchSessionEventsForTool(
             {
@@ -2004,7 +1691,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
       }
 
       const offset = cursor === undefined ? 0 : decodeOffsetCursor(cursor)
-      const res = this.searchInMemoryEvents(caller, {
+      const res = await this.searchInMemoryEvents(caller, {
         query: args.query,
         eventTypes,
         surfaces,
@@ -2094,8 +1781,8 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     )
   }
 
-  private searchInMemoryEvents(
-    session: SessionLike,
+  private async searchInMemoryEvents(
+    session: Session,
     options: {
       query: string
       eventTypes?: string[]
@@ -2105,13 +1792,13 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
       limit: number
       offset: number
     },
-  ): {
+  ): Promise<{
     items: AdvancedSearchEventHit[]
     nextCursor: string | null
     totalMatched: number
-  } {
+  }> {
     const sessionId = sessionIdOf(session)
-    const events = readSessionEvents(session)
+    const events = await session.readEvents()
     const surfaceMap = computeEventSurfaces(events)
     const parsed = parseSearchQueryCore(options.query)
     const typeSet =
@@ -2176,7 +1863,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
 
   private async executeSessionTrace(
     rawArgs: unknown,
-    exec: ToolRunContextLike,
+    exec: ToolRunContext,
   ): Promise<string> {
     const args = assertObjectArgs(rawArgs)
     const caller = this.callerSessionOf(exec)
@@ -2222,14 +1909,14 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
       }
     }
 
-    const sessionQuery = optionalService<SessionQueryLike>(
-      this.ctx,
-      'sessionQuery',
-    )
-    if (typeof sessionQuery?.traceSession !== 'function') {
+    const sessionQuery = this.ctx.get('sessionQuery')
+    if (sessionQuery === undefined) {
       return JSON.stringify({ ok: false, reason: 'session_query_unavailable' })
     }
-    const trace = await sessionQuery.traceSession(targetId, exec.signal)
+    const trace = await sessionQuery.traceSession(
+      SessionId(targetId),
+      exec.signal,
+    )
     let nodeCount = 1
     const lines: string[] = [
       `Session ${trace.target.header.id}`,
@@ -2250,7 +1937,6 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
         const record = ancestors[i]!
         const recWs = this.resolveWorkspaceIdFromHeader(
           String(record.header.id),
-          record.header.cwd,
         )
         if (!this.isAuthorizedWorkspace(recWs, callerWorkspaceId, effective)) {
           hitBoundary = true
@@ -2281,7 +1967,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
         lines.push('- none')
       } else {
         const visit = (
-          nodes: readonly LineageNodeLike[],
+          nodes: readonly SessionLineageNode[],
           depth: number,
         ): void => {
           if (depth > maxDepth) return
@@ -2291,10 +1977,9 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
               lines.push(`${indent}- [node cap reached]`)
               return
             }
-            const rec = node.record
+            const rec = node.session
             const recWs = this.resolveWorkspaceIdFromHeader(
               String(rec.header.id),
-              rec.header.cwd,
             )
             if (
               !this.isAuthorizedWorkspace(recWs, callerWorkspaceId, effective)
@@ -2306,8 +1991,8 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
               `${indent}- ${rec.header.id} | ${formatTime(rec.header.createdAt)} | ws:${recWs}`,
             )
             nodeCount += 1
-            if (node.children && node.children.length > 0) {
-              visit(node.children, depth + 1)
+            if (node.descendants.length > 0) {
+              visit(node.descendants, depth + 1)
             }
           }
         }
@@ -2320,7 +2005,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
 
   private async executeSessionEventTrace(
     rawArgs: unknown,
-    exec: ToolRunContextLike,
+    exec: ToolRunContext,
   ): Promise<string> {
     const args = assertObjectArgs(rawArgs)
     const caller = this.callerSessionOf(exec)
@@ -2344,7 +2029,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
         : callerId
     const isSelf = targetId === callerId
     if (isSelf) {
-      const currentTurnStartSeq = this.computeCurrentTurnStartSeq(caller)
+      const currentTurnStartSeq = await this.computeCurrentTurnStartSeq(caller)
       if (currentTurnStartSeq !== undefined && seq >= currentTurnStartSeq) {
         return JSON.stringify({
           ok: false,
@@ -2388,15 +2073,12 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
       }
     }
 
-    const sessionQuery = optionalService<SessionQueryLike>(
-      this.ctx,
-      'sessionQuery',
-    )
-    if (typeof sessionQuery?.traceEvent !== 'function') {
+    const sessionQuery = this.ctx.get('sessionQuery')
+    if (sessionQuery === undefined) {
       return JSON.stringify({ ok: false, reason: 'session_query_unavailable' })
     }
     const trace = await sessionQuery.traceEvent(
-      { sessionId: targetId, seq },
+      { sessionId: SessionId(targetId), seq: SessionSeq(seq) },
       exec.signal,
     )
     return [
@@ -2412,7 +2094,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
 
   private async executeSessionEventRead(
     rawArgs: unknown,
-    exec: ToolRunContextLike,
+    exec: ToolRunContext,
   ): Promise<string> {
     const args = assertObjectArgs(rawArgs)
     const caller = this.callerSessionOf(exec)
@@ -2451,7 +2133,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     const isSelf = targetId === callerId
     let currentTurnStartSeq: number | undefined
     if (isSelf) {
-      currentTurnStartSeq = this.computeCurrentTurnStartSeq(caller)
+      currentTurnStartSeq = await this.computeCurrentTurnStartSeq(caller)
       if (currentTurnStartSeq !== undefined && seq >= currentTurnStartSeq) {
         return JSON.stringify({
           ok: false,
@@ -2495,15 +2177,12 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
       }
     }
 
-    const sessionQuery = optionalService<SessionQueryLike>(
-      this.ctx,
-      'sessionQuery',
-    )
-    if (typeof sessionQuery?.readEvent !== 'function') {
+    const sessionQuery = this.ctx.get('sessionQuery')
+    if (sessionQuery === undefined) {
       return JSON.stringify({ ok: false, reason: 'session_query_unavailable' })
     }
     const window = await sessionQuery.readEvent(
-      { sessionId: targetId, seq, before, after },
+      { sessionId: SessionId(targetId), seq: SessionSeq(seq), before, after },
       exec.signal,
     )
     const filteredEvents =
@@ -2546,7 +2225,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
 
   private async executeCrossWorkspaceSearch(
     rawArgs: unknown,
-    exec: ToolRunContextLike,
+    exec: ToolRunContext,
   ): Promise<string> {
     const args = assertObjectArgs(rawArgs)
     const caller = this.callerSessionOf(exec)
@@ -2600,10 +2279,7 @@ export class SessionSearchToolsManager implements SessionSearchToolsService {
     if (hasRequestedIds) {
       const enabledIds = this.getEnabledWorkspaceIdSet()
       const knownIds = new Set<string>(enabledIds)
-      const registry = optionalService<WorkspaceRegistryLike>(
-        this.ctx,
-        'workspaceRegistry',
-      )
+      const registry = this.ctx.get('workspaceRegistry')
       for (const ws of safeListWorkspaces(registry)) {
         knownIds.add(String(ws.id))
       }
@@ -2787,18 +2463,17 @@ function formatEventSearchOutput(
 }
 
 function safeListWorkspaces(
-  registry: WorkspaceRegistryLike | undefined,
-): readonly WorkspaceLike[] {
-  if (registry === undefined || typeof registry.list !== 'function') return []
+  registry: WorkspaceRegistry | undefined,
+): readonly Workspace[] {
+  if (registry === undefined) return []
   try {
-    const list = registry.list()
-    return Array.isArray(list) ? list : []
+    return [...registry.list()]
   } catch {
     return []
   }
 }
 
-function isSessionLike(value: unknown): value is SessionLike {
+function isSession(value: unknown): value is Session {
   if (typeof value !== 'object' || value === null) return false
   const rec = value as Record<string, unknown>
   return (
@@ -2808,24 +2483,9 @@ function isSessionLike(value: unknown): value is SessionLike {
   )
 }
 
-function isAgentLike(value: unknown): value is AgentLike {
+function isAgent(value: unknown): value is Agent {
   if (typeof value !== 'object' || value === null) return false
-  return isSessionLike((value as Record<string, unknown>).session)
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
-
-/**
- * Unwrap an Agent from a DSH lifecycle event payload (`{ agent, ... }`) while
- * remaining compatible with lightweight tests that emit the Agent directly.
- */
-function extractAgentFromEventPayload(payload: unknown): AgentLike | undefined {
-  if (!isRecord(payload)) return undefined
-  if (isAgentLike(payload.agent)) return payload.agent
-  if (isAgentLike(payload)) return payload
-  return undefined
+  return isSession((value as Record<string, unknown>).session)
 }
 
 /** Narrow validation error helper for route handlers. */

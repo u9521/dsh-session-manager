@@ -17,10 +17,7 @@ import { ArchiveDeleteService } from './server/delete/delete-service.ts'
 import { AttachmentCleanupService } from './server/attachments/attachment-service.ts'
 import { RollbackService } from './server/rollback/rollback-service.ts'
 import { registerRoutes } from './server/routes.ts'
-import {
-  SessionSearchToolsManager,
-  type SessionSearchToolsService,
-} from './server/tools/search-tools.ts'
+import { SessionSearchToolsManager } from './server/tools/search-tools.ts'
 import { OldGenerationService } from './server/upgrade/old-generations.ts'
 import { UpgradeService } from './server/upgrade/upgrade-service.ts'
 
@@ -75,16 +72,7 @@ export function apply(ctx: Context): void {
   agentTracker.install(ctx)
   const searchTools = new SessionSearchToolsManager(ctx)
   searchTools.start()
-  const provide = (
-    ctx as { provide?: (name: string, value: unknown) => unknown }
-  ).provide
-  if (typeof provide === 'function') {
-    provide.call(ctx, 'sessionSearchTools', searchTools)
-  } else {
-    ;(
-      ctx as { sessionSearchTools?: SessionSearchToolsService }
-    ).sessionSearchTools = searchTools
-  }
+  ctx.provide('sessionSearchTools', searchTools)
   const attachments = new AttachmentCleanupService(ctx, { taskHub })
   const onSessionsDeleted = async (ids: readonly string[]): Promise<void> => {
     attachments.invalidateScanCache()

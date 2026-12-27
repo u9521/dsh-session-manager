@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useSyncExternalStore, type ReactNode } from 'react'
 import {
   cleanup,
   fireEvent,
@@ -33,11 +34,42 @@ import { createTranslator } from '../src/client/locale/index.ts'
 import { en } from '../src/client/locale/en.ts'
 import { zh } from '../src/client/locale/zh.ts'
 import { AttachmentsSection } from '../src/client/panel/AttachmentsSection.tsx'
-import { SessionManagerPage } from '../src/client/panel/SessionManagerPage.tsx'
+import {
+  SessionManagerPage,
+  type SessionManagerPageProps,
+} from '../src/client/panel/SessionManagerPage.tsx'
+import {
+  createSessionManagerUiStore,
+  type SessionManagerUiState,
+} from '../src/client/panel/ui-store.ts'
+import { createNavigationStore } from '../src/client/panel/navigation-store.ts'
 import { CSS } from '../src/client/styles.ts'
 import { Z_INDEX } from '../src/client/ui/z-index.ts'
 
 const enT = createTranslator(en)
+const PageTestPortal = ({ children }: { children?: ReactNode }) => (
+  <>{children}</>
+)
+const usePageTestPortal = () => PageTestPortal
+
+function pageTestProps(): SessionManagerPageProps {
+  const instance = createSessionManagerUiStore().create()
+  return {
+    useStore: <Selected,>(
+      selector: (state: SessionManagerUiState) => Selected,
+    ) =>
+      useSyncExternalStore(instance.subscribe, () =>
+        selector(instance.getSnapshot()),
+      ),
+    actions: instance.actions,
+    t: enT,
+    useDocumentPortal: usePageTestPortal,
+    refreshHostSessions: async () => {},
+    navigationStore: createNavigationStore(),
+    openHostSession: () => {},
+    notify: () => {},
+  }
+}
 const zhT = createTranslator(zh)
 
 const IMG_ID = `sha256:${'595ed3e1'.padEnd(64, 'a')}`
@@ -1494,7 +1526,7 @@ describe('attachment cleanup client', () => {
           return jsonResponse({ ok: true, data: makeScan() })
         },
       })
-      render(<SessionManagerPage t={enT} />)
+      render(<SessionManagerPage {...pageTestProps()} t={enT} />)
       await screen.findByText('Format upgrade')
       await waitFor(() => {
         expect(
@@ -1590,7 +1622,7 @@ describe('attachment cleanup client', () => {
           return jsonResponse({ ok: true, data: makeTasksStatus() })
         },
       })
-      render(<SessionManagerPage t={enT} />)
+      render(<SessionManagerPage {...pageTestProps()} t={enT} />)
       await screen.findByText('Format upgrade')
       fireEvent.click(screen.getByRole('tab', { name: 'Attachment Cleanup' }))
       await screen.findByText('Scanning attachments in the background…')

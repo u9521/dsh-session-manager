@@ -53,7 +53,7 @@
 
 ## 运行要求
 
-- **DeepSeek Harness** `^0.3.0-rc.1`
+- **DeepSeek Harness** `^0.4.0-rc.1`
 - **Node.js** `^24.22.3 || >=26.13.1`
 - **pnpm** —— 构建源码和运行 `dsh plugin --profile web add` 都需要它（后者内部会转发给 pnpm 执行）。可通过 `corepack enable` 启用，或执行 `npm install -g pnpm` 安装（参见 [pnpm 安装说明](https://pnpm.io/installation)）。仓库通过 `package.json` 的 `packageManager` 固定 pnpm 版本。
 - 格式升级、旧代清理、归档删除与撤回需要 JSONL 持久化后端
@@ -167,7 +167,7 @@ dsh plugin --profile web add ~/.dsh/plugins/dsh-session-manager
 
 可以通过以下入口打开会话管家：
 
-- **插件页**：进入 **插件 → 已安装 → 会话管家**。会话管家以配置视图嵌入在插件设置页中，因此不再占用侧栏空间；插件设置页通过 `meta.detail` 展示一行简短说明（`docs/DETAIL.md` / `docs/DETAIL.zh.md`），而不展示完整 README。
+- **插件页**：进入 **插件 → 已安装 → 会话管家**。会话管家以配置视图嵌入在插件页的设置分页中（不再占用侧栏空间），详情分页则通过 `meta.detail` 展示对应语言的完整 README（`README.md` / `README.zh.md`）。
 - **工作区右键菜单**：选择 **搜索此工作区的会话**，直接跳转到插件设置页并聚焦至该工作区的“搜索与索引”标签页。
 - **会话右键菜单**：归档会话提供 **取消归档** 与 **永久删除归档会话**。
 - **消息操作**：每条用户消息下方都有 **撤回** 按钮，用于打开撤回预览；会话运行期间该按钮不可用。

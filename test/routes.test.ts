@@ -269,7 +269,7 @@ interface EnvOptions {
   workspaces?: Array<{
     id: string
     title: string
-    path: string
+    mainDirectory: string
     sessionIds?: string[]
   }>
   scheduleTasks?: RouteScheduleTask[]
@@ -309,28 +309,41 @@ function createEnv(options: EnvOptions = {}): TestEnv {
   const archivedIds = [...(options.archived ?? [])].map((id) => SessionId(id))
   const detachCalls: Array<{ workspaceId: string; sessionId: string }> = []
   const unarchiveCalls: string[] = []
-  const workspaceList = (options.workspaces ?? []).map((workspace) => ({
-    id: workspace.id,
-    title: workspace.title,
-    path: workspace.path,
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    sessionIds: (workspace.sessionIds ?? []).map((id) => SessionId(id)),
-    getSessionHeaders: () => [],
-    setTitle: async () => {},
-    attachSession: async () => {},
-    insertSessionBefore: async () => {},
-    detachSession: async (sessionId: SessionId) => {
-      detachCalls.push({
-        workspaceId: workspace.id,
-        sessionId: String(sessionId),
-      })
-    },
-    status: async () => 'ok',
-  }))
+  const workspaceMainDirectories = new Map<string, string>()
+  const workspaceList = (options.workspaces ?? []).map((workspace) => {
+    const environmentId = `env-${workspace.id}`
+    workspaceMainDirectories.set(environmentId, workspace.mainDirectory)
+    return {
+      id: workspace.id,
+      title: workspace.title,
+      defaultEnvironmentId: environmentId,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      sessionIds: (workspace.sessionIds ?? []).map((id) => SessionId(id)),
+      getSessionHeaders: () => [],
+      setTitle: async () => {},
+      attachSession: async () => {},
+      insertSessionBefore: async () => {},
+      detachSession: async (sessionId: SessionId) => {
+        detachCalls.push({
+          workspaceId: workspace.id,
+          sessionId: String(sessionId),
+        })
+      },
+    }
+  })
   const registry = {
     archivedSessionIds: archivedIds,
     list: () => workspaceList,
+    environments: {
+      mainDirectory(id: string): string {
+        const dir = workspaceMainDirectories.get(String(id))
+        if (dir === undefined) {
+          throw new Error('unknown environment ' + String(id))
+        }
+        return dir
+      },
+    },
     async unarchiveSession(sessionId: SessionId) {
       const key = String(sessionId)
       unarchiveCalls.push(key)
@@ -418,12 +431,15 @@ function createEnv(options: EnvOptions = {}): TestEnv {
       list: () => [...liveSessions.values()],
     },
     sessionProjections,
+    connection,
     logger: {
       warn: () => {},
       error: () => {},
       info: () => {},
       debug: () => {},
     },
+    on: () => () => {},
+    inject: () => ({ dispose: async () => {} }),
     effect(execute: () => unknown) {
       const disposer = execute()
       if (typeof disposer === 'function') {
@@ -1100,7 +1116,7 @@ test('archive delete routes list, inspect, and execute archived sessions', async
       {
         id: 'ws-1',
         title: 'WS1',
-        path: '/work/a',
+        mainDirectory: '/work/a',
         sessionIds: ['root'],
       },
     ],
@@ -1660,12 +1676,16 @@ test('plugin entry exports name/inject and apply wires routes and service cleanu
       getProjections: () => ({ values: {} }),
       getProjectionsFromCache: () => ({ values: {} }),
     },
+    connection,
     logger: {
       warn: () => {},
       error: () => {},
       info: () => {},
       debug: () => {},
     },
+    on: () => () => {},
+    inject: () => ({ dispose: async () => {} }),
+    provide: () => () => {},
     effect(execute: () => unknown, label?: string) {
       effectLabels.push(label ?? '')
       const disposer = execute()
@@ -2459,6 +2479,20 @@ test('search routes validate requests, map errors, and sync deleted sessions', a
     removeSessions(ids) {
       removedBatches.push([...ids])
     },
+    async refreshSessions() {},
+    async reindexSession() {},
+    searchSessionEventsForTool: async () => ({
+      sessionId: 's-del',
+      title: null,
+      query: '',
+      queryTokens: [],
+      items: [],
+      nextCursor: null,
+      totalMatchedEvents: 0,
+      tookMs: 1,
+    }),
+    getEnabledWorkspaceIds: () => [],
+    onIndexStateChanged: () => () => {},
     async waitForIdle() {},
   }
 
@@ -2809,6 +2843,8 @@ test('unarchiveArchived route unarchives, skips idempotently, validates body, an
       refreshSessions(ids: readonly string[]) {
         refreshedBatches.push([...ids])
       },
+      getEnabledWorkspaceIds: () => [],
+      onIndexStateChanged: () => () => {},
     },
   })
 
@@ -2858,7 +2894,10 @@ test('unarchiveArchived route unarchives, skips idempotently, validates body, an
       getProjections: () => ({ values: {} }),
       getProjectionsFromCache: () => ({ values: {} }),
     },
+    connection: partialConn,
     effect: () => {},
+    on: () => () => {},
+    inject: () => ({ dispose: async () => {} }),
     logger: {
       warn: () => {},
       error: () => {},
@@ -2920,6 +2959,7 @@ test('unarchiveArchived route unarchives, skips idempotently, validates body, an
   }
   const noRegCtx = {
     ...partialCtx,
+    connection: noRegConn,
     get: (serviceName: string) =>
       serviceName === 'connection' ? noRegConn : undefined,
   } as unknown as Context
@@ -2949,8 +2989,18 @@ test('search tool policy routes read, validate, and update global, workspace, an
   const env = createEnv({
     snapshots: [makeSnapshot('s1', { header: { cwd: '/repo/a' } })],
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/repo/a', sessionIds: ['s1'] },
-      { id: 'ws-b', title: 'Beta', path: '/repo/b', sessionIds: ['s2'] },
+      {
+        id: 'ws-a',
+        title: 'Alpha',
+        mainDirectory: '/repo/a',
+        sessionIds: ['s1'],
+      },
+      {
+        id: 'ws-b',
+        title: 'Beta',
+        mainDirectory: '/repo/b',
+        sessionIds: ['s2'],
+      },
     ],
   })
   t.after(async () => {

@@ -19,29 +19,6 @@ import type { SessionOrigin } from '../../types.ts'
 const WRAPPED_METHODS = ['create', 'resume', 'createFromData'] as const
 type WrappedMethod = (typeof WRAPPED_METHODS)[number]
 
-type OptionalServiceName = 'agents' | 'sessions' | 'subagents'
-
-function optionalService<K extends OptionalServiceName>(
-  ctx: Context,
-  name: K,
-): Context[K] | undefined {
-  const getter = (ctx as { get?: (name: string) => unknown }).get
-  if (typeof getter === 'function') {
-    try {
-      const value = getter.call(ctx, name)
-      if (value !== undefined) return value as Context[K]
-    } catch {
-      // Optional host service lookup; fall through to direct property access.
-    }
-  }
-  try {
-    return (ctx as unknown as Record<string, unknown>)[name] as
-      Context[K] | undefined
-  } catch {
-    return undefined
-  }
-}
-
 interface SavedMethod {
   name: WrappedMethod
   descriptor: PropertyDescriptor | undefined
@@ -156,23 +133,11 @@ export class AgentDisposeTracker {
    */
   install(ctx: Context): void {
     if (this.installed) return
-    const agents = optionalService(ctx, 'agents')
+    const agents = ctx.get('agents')
     if (agents === undefined) {
-      const ctxInject = (ctx as unknown as { inject?: unknown }).inject
-      if (typeof ctxInject === 'function') {
-        try {
-          ;(
-            ctxInject as (
-              deps: readonly string[],
-              callback: (child: Context) => void,
-            ) => unknown
-          ).call(ctx, ['agents'], (agentCtx) => {
-            this.install(agentCtx)
-          })
-        } catch {
-          // Host does not expose ctx.inject; the tracker stays inactive.
-        }
-      }
+      ctx.inject(['agents'], (agentCtx) => {
+        this.install(agentCtx)
+      })
       return
     }
     const raw = ((agents as unknown as Record<symbol, unknown>)[
@@ -231,43 +196,23 @@ export class AgentDisposeTracker {
     }
     this.restore = cleanup
 
-    let off: unknown
-    const on = (
-      ctx as {
-        on?: (name: string, listener: (event: unknown) => void) => unknown
+    const off = ctx.on('agent/disposed', ({ agent }) => {
+      if (agent?.id !== undefined && agent?.id !== null) {
+        this.disposers.delete(String(agent.id))
       }
-    ).on
-    if (typeof on === 'function') {
-      try {
-        off = on.call(ctx, 'agent/disposed', (event: unknown) => {
-          const agent = (event as { agent?: { id?: unknown } } | undefined)
-            ?.agent
-          if (agent?.id !== undefined && agent?.id !== null) {
-            this.disposers.delete(String(agent.id))
-          }
-        })
-      } catch {
-        off = undefined
-      }
-    }
+    })
 
-    const effect = (
-      ctx as { effect?: (execute: () => unknown, label?: string) => unknown }
-    ).effect
-    if (typeof effect === 'function') {
-      effect.call(
-        ctx,
-        () => () => {
-          try {
-            if (typeof off === 'function') off()
-          } catch {
-            // Listener unsubscribe is best-effort during teardown.
-          }
-          cleanup()
-        },
-        'session-manager: agent dispose tracker',
-      )
-    }
+    ctx.effect(
+      () => () => {
+        try {
+          off()
+        } catch {
+          // Listener unsubscribe is best-effort during teardown.
+        }
+        cleanup()
+      },
+      'session-manager: agent dispose tracker',
+    )
   }
 
   /** Restore the wrapped methods immediately (used by tests and manual cleanup). */
@@ -292,13 +237,11 @@ export class AgentDisposeTracker {
     orderedLeafToRootIds: readonly string[],
   ): Promise<string[]> {
     const ids = dedupeIds(orderedLeafToRootIds)
-    const agents = optionalService(ctx, 'agents')
-    const sessions = optionalService(ctx, 'sessions')
-    const subagents = optionalService(ctx, 'subagents')
+    const agents = ctx.get('agents')
+    const sessions = ctx.get('sessions')
+    const subagents = ctx.get('subagents')
     const getAgent = (id: string): AgentLike | undefined => {
-      if (agents === undefined || typeof agents.get !== 'function') {
-        return undefined
-      }
+      if (agents === undefined) return undefined
       try {
         return agents.get(SessionId(id)) as AgentLike | undefined
       } catch {
@@ -306,9 +249,7 @@ export class AgentDisposeTracker {
       }
     }
     const hasSession = (id: string): boolean => {
-      if (sessions === undefined || typeof sessions.get !== 'function') {
-        return false
-      }
+      if (sessions === undefined) return false
       try {
         return sessions.get(SessionId(id)) !== undefined
       } catch {
@@ -316,11 +257,7 @@ export class AgentDisposeTracker {
       }
     }
 
-    const drain =
-      subagents !== undefined &&
-      typeof subagents.drainDescendants === 'function'
-        ? subagents.drainDescendants.bind(subagents)
-        : undefined
+    const drain = subagents?.drainDescendants.bind(subagents)
     if (drain !== undefined) {
       for (const id of ids) {
         const agent = getAgent(id)

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from './Button.tsx'
 import { IconWarningTriangle } from './Icons.tsx'
 import { Modal } from './Modal.tsx'
-import type { DocumentPortalFactory } from './PortalContext.tsx'
 
 export type ConfirmDangerLevel = 'L1' | 'L2'
 
@@ -31,7 +30,6 @@ export interface ConfirmDialogProps {
   onConfirm: () => void
   extraFooterActions?: ReactNode
   maxWidth?: number
-  useDocumentPortal?: DocumentPortalFactory
   className?: string
 }
 
@@ -62,7 +60,6 @@ export function ConfirmDialog({
   onConfirm,
   extraFooterActions,
   maxWidth,
-  useDocumentPortal,
   className,
 }: ConfirmDialogProps) {
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null)
@@ -140,7 +137,6 @@ export function ConfirmDialog({
       dismissible={!busy}
       initialFocusRef={cancelButtonRef}
       maxWidth={maxWidth}
-      useDocumentPortal={useDocumentPortal}
       className={className}
       footer={
         <>

@@ -1,47 +1,9 @@
 /**
- * Structural equivalent of `@deepseek-ai/dsh-tools` `AgentToolRegistry`.
- *
- * Kept dependency-free so this plugin does not require `@deepseek-ai/dsh-tools`
- * in `node_modules`: `ctx.tools.include(registry)` only consumes
+ * Per-Agent tool visibility layer over `@deepseek-ai/dsh-tools`'s
+ * `ToolRegistry` shape: `ctx.tools.include(registry)` consumes
  * `Pick<ToolRegistry, "get" | "getAll">`.
  */
-
-/** Plain text content block rendered by tool outputs. */
-export interface ToolContentBlockLike {
-  readonly type: 'text'
-  readonly text: string
-}
-
-/** Structural tool output schema and renderer contract. */
-export interface ToolOutputDefinitionLike {
-  readonly schema: Record<string, unknown>
-  render(args: unknown, value: unknown): ToolContentBlockLike[]
-}
-
-/** Execution context passed to a tool's `execute` handler. */
-export interface ToolRunContextLike {
-  readonly agent?: unknown
-  readonly signal?: AbortSignal
-  readonly callId?: string
-}
-
-/** Structural tool definition registered into {@link ScopedAgentToolRegistry}. */
-export interface ToolDefinitionLike {
-  readonly name: string
-  readonly description: string
-  readonly parameters: Record<string, unknown>
-  readonly output: ToolOutputDefinitionLike
-  readonly host?: 'bound' | 'explicit' | 'independent'
-  readonly timeoutMs?: number
-  isConcurrencySafe?(args: unknown): boolean
-  execute(args: unknown, exec: ToolRunContextLike): Promise<unknown>
-  presentCall?(args: unknown): {
-    card: 'generic'
-    kind: 'search' | 'read'
-    title: string
-    rawInput?: unknown
-  }
-}
+import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
 
 /**
  * Per-Agent tool visibility registry.
@@ -62,8 +24,11 @@ export interface ScopedAgentToolRegistryOptions {
 }
 
 /** Registry holding all plugin tools while exposing a per-Agent visibility subset. */
-export class ScopedAgentToolRegistry {
-  private readonly tools = new Map<string, ToolDefinitionLike>()
+export class ScopedAgentToolRegistry implements Pick<
+  ToolRegistry,
+  'get' | 'getAll'
+> {
+  private readonly tools = new Map<string, ToolDefinition>()
   private readonly added = new WeakMap<object, ReadonlySet<string>>()
   private readonly resolving = new WeakSet<object>()
   private readonly onMissingScope?: (scope: object) => void
@@ -73,7 +38,7 @@ export class ScopedAgentToolRegistry {
   }
 
   /** Register a tool definition globally and return its unregister callback. */
-  register(tool: ToolDefinitionLike): () => void {
+  register(tool: ToolDefinition): () => void {
     if (this.tools.has(tool.name)) {
       throw new Error(`tool "${tool.name}" is already registered`)
     }
@@ -118,7 +83,7 @@ export class ScopedAgentToolRegistry {
   }
 
   /** Look up a tool by name, enforcing per-Agent visibility when `scope` is provided. */
-  get(name: string, scope?: object): ToolDefinitionLike | undefined {
+  get(name: string, scope?: object): ToolDefinition | undefined {
     if (scope !== undefined) {
       const names = this.ensureScope(scope)
       if (names?.has(name) !== true) return undefined
@@ -127,7 +92,7 @@ export class ScopedAgentToolRegistry {
   }
 
   /** List all registered tools, or only those visible to `scope` when provided. */
-  getAll(scope?: object): readonly ToolDefinitionLike[] {
+  getAll(scope?: object): readonly ToolDefinition[] {
     const all = [...this.tools.values()]
     if (scope === undefined) return all
     const names = this.ensureScope(scope)

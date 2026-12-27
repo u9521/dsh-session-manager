@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useEffect, type ReactNode } from 'react'
 
 // dsh-client-locale/src/client/index.ts statically imports LanguageRow.tsx and
 // settings-store.ts for its apply() entry, which pull in packages not installed
@@ -18,7 +19,7 @@ import type {
   StandardSourceBinding,
 } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import type {} from '../src/client/plugin-manager-types.ts'
+import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {
   ContextMenuTargetMap,
   ContextMenus,
@@ -392,6 +393,26 @@ function targetOf(
   }
 }
 
+type HostMenuContribution =
+  MenuContribution<'session'> | MenuContribution<'workspace'>
+
+const noopRefresh = async (): Promise<void> => {}
+
+function TestDocumentPortal({
+  children,
+  onKeyDown,
+}: {
+  children?: ReactNode
+  onKeyDown?: (event: KeyboardEvent) => void
+}) {
+  useEffect(() => {
+    if (onKeyDown === undefined) return
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [onKeyDown])
+  return <>{children}</>
+}
+
 async function setupMenuHost(archivedSessionIds: string[]) {
   const ctx = new Context()
   applyRenderer(ctx)
@@ -409,19 +430,28 @@ async function setupMenuHost(archivedSessionIds: string[]) {
     getSnapshot: () => absentBinding,
     subscribe: () => () => {},
   }
+  ctx.effect(() =>
+    ctx.slots.provideRoot({
+      props: {
+        useDocumentPortal: () => TestDocumentPortal,
+        useDocumentViewport: () => ({ width: 1024, height: 768 }),
+      },
+    }),
+  )
   ctx.slots.installScope('session', {
     current: absentScopeSource,
     bindingSource: () => absentScopeSource,
+    renderArea: (_binding, areaProps) => areaProps.children,
   })
 
-  const contributions: MenuContribution<'session'>[] = []
+  const contributions: HostMenuContribution[] = []
   const unregister = vi.fn()
   const notify = vi.fn()
   const contextMenus = {
     active: { getSnapshot: () => null, subscribe: () => () => {} },
     opener: { getSnapshot: () => null, subscribe: () => () => {} },
     registeredKinds: { getSnapshot: () => [], subscribe: () => () => {} },
-    register: (contribution: MenuContribution<'session'>) => {
+    register: (contribution: HostMenuContribution) => {
       contributions.push(contribution)
       return unregister
     },
@@ -448,6 +478,13 @@ async function setupMenuHost(archivedSessionIds: string[]) {
   ctx.provide('contextMenus', contextMenus)
   ctx.provide('workspaces', workspaces)
   ctx.provide('sessions', sessions)
+  ctx.provide('uiWorkspace', { openSession: vi.fn() })
+  ctx.provide('pluginNavigation', {
+    openBundle: vi.fn(),
+    openItem: vi.fn(),
+    openList: vi.fn(),
+    openSection: vi.fn(),
+  })
 
   function TestRoot({
     renderSlot,
@@ -630,7 +667,7 @@ describe('archive deletion client', () => {
         [API_ENDPOINTS.listArchived]: () =>
           jsonResponse({ ok: true, data: makeArchivedList() }),
       })
-      render(<ArchiveDeleteSection t={enT} />)
+      render(<ArchiveDeleteSection t={enT} refreshHostSessions={noopRefresh} />)
       await screen.findByText('Archived chat A')
 
       expect(
@@ -783,7 +820,13 @@ describe('archive deletion client', () => {
           })
         },
       })
-      render(<ArchiveDeleteSection t={enT} notify={notify} />)
+      render(
+        <ArchiveDeleteSection
+          t={enT}
+          notify={notify}
+          refreshHostSessions={noopRefresh}
+        />,
+      )
       await screen.findByText('Archived chat A')
       expect(document.querySelector('.dsm-batch-bar')).toBeNull()
 
@@ -883,7 +926,7 @@ describe('archive deletion client', () => {
         [API_ENDPOINTS.listArchived]: () =>
           jsonResponse({ ok: true, data: makeArchivedList() }),
       })
-      render(<ArchiveDeleteSection t={enT} />)
+      render(<ArchiveDeleteSection t={enT} refreshHostSessions={noopRefresh} />)
       await screen.findByText('Archived chat A')
       const checkbox = (id: string) =>
         screen.getByLabelText(
@@ -943,7 +986,7 @@ describe('archive deletion client', () => {
             data: makeArchivedList({ sessions: sortSessions }),
           }),
       })
-      render(<ArchiveDeleteSection t={enT} />)
+      render(<ArchiveDeleteSection t={enT} refreshHostSessions={noopRefresh} />)
       await screen.findByText('Beta chat')
       const sortSelect = () =>
         screen.getByRole('combobox', { name: 'Sort list' }) as HTMLSelectElement
@@ -1370,7 +1413,7 @@ describe('archive deletion client', () => {
           return jsonResponse({ ok: true, data: executeResult })
         },
       })
-      render(<ArchiveDeleteSection t={enT} />)
+      render(<ArchiveDeleteSection t={enT} refreshHostSessions={noopRefresh} />)
       await screen.findByText('Archived chat A')
       fireEvent.click(
         screen.getByRole('button', {
@@ -1431,7 +1474,7 @@ describe('archive deletion client', () => {
             data: makeArchivedList({ backend: 'unsupported' }),
           }),
       })
-      render(<ArchiveDeleteSection t={enT} />)
+      render(<ArchiveDeleteSection t={enT} refreshHostSessions={noopRefresh} />)
       await screen.findByText('Archived chat A')
       expect(
         screen.getByText(
@@ -1491,6 +1534,7 @@ describe('archive deletion client', () => {
           sessionIds={['arch-alpha-0001']}
           t={enT}
           onClose={onClose}
+          refreshHostSessions={noopRefresh}
         />,
       )
       const dialog = await screen.findByRole('dialog')
@@ -1585,6 +1629,7 @@ describe('archive deletion client', () => {
           sessionIds={['arch-alpha-0001']}
           t={enT}
           onClose={vi.fn()}
+          refreshHostSessions={noopRefresh}
         />,
       )
       const dialog = await screen.findByRole('dialog')
@@ -1682,6 +1727,7 @@ describe('archive deletion client', () => {
           sessionIds={['arch-alpha-0001']}
           t={enT}
           onClose={onClose}
+          refreshHostSessions={noopRefresh}
         />,
       )
       const dialog = await screen.findByRole('dialog')
@@ -1839,6 +1885,7 @@ describe('archive deletion client', () => {
           sessionIds={['arch-alpha-0001']}
           t={enT}
           onClose={vi.fn()}
+          refreshHostSessions={noopRefresh}
         />,
       )
       const dialog = await screen.findByRole('dialog')
@@ -2068,6 +2115,7 @@ describe('archive deletion client', () => {
           sessionIds={['arch-alpha-0001']}
           t={enT}
           onClose={onClose}
+          refreshHostSessions={noopRefresh}
         />,
       )
       const dialog = await screen.findByRole('dialog')
@@ -2184,6 +2232,7 @@ describe('archive deletion client', () => {
           sessionIds={['arch-alpha-0001']}
           t={zhT}
           onClose={vi.fn()}
+          refreshHostSessions={noopRefresh}
         />,
       )
       const dialog = await screen.findByRole('dialog')
@@ -2249,6 +2298,7 @@ describe('archive deletion client', () => {
           sessionIds={['arch-alpha-0001']}
           t={enT}
           onClose={vi.fn()}
+          refreshHostSessions={noopRefresh}
         />,
       )
       const dialog = await screen.findByRole('dialog')
@@ -2345,6 +2395,7 @@ describe('archive deletion client', () => {
           sessionIds={['arch-alpha-0001']}
           t={enT}
           onClose={vi.fn()}
+          refreshHostSessions={noopRefresh}
         />,
       )
       const dialog = await screen.findByRole('dialog')

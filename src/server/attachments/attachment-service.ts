@@ -122,23 +122,6 @@ function isErrnoCode(error: unknown, code: string): boolean {
   )
 }
 
-function optionalService(ctx: Context, name: string): unknown {
-  const getter = (ctx as { get?: (name: string) => unknown }).get
-  if (typeof getter === 'function') {
-    try {
-      const value = getter.call(ctx, name)
-      if (value !== undefined) return value
-    } catch {
-      // Optional host service lookup; fall through to direct property access.
-    }
-  }
-  try {
-    return (ctx as unknown as Record<string, unknown>)[name]
-  } catch {
-    return undefined
-  }
-}
-
 function isSafeLeafName(name: string): boolean {
   return (
     name.length > 0 &&
@@ -344,9 +327,9 @@ export class AttachmentCleanupService {
     if (typeof override === 'string' && override.trim().length > 0) {
       return override
     }
-    const attachments = optionalService(this.ctx, 'attachments')
-    if (typeof attachments !== 'object' || attachments === null) return null
-    const root = (attachments as { root?: unknown }).root
+    const attachments = this.ctx.get('attachments')
+    if (attachments === undefined) return null
+    const root = (attachments as unknown as { root?: unknown }).root
     if (typeof root === 'string' && root.trim().length > 0) return root
     return null
   }
@@ -360,13 +343,11 @@ export class AttachmentCleanupService {
     id?: unknown
     session?: { id?: unknown }
   }> {
-    const agents = optionalService(this.ctx, 'agents')
-    if (typeof agents !== 'object' || agents === null) return []
-    const listFn = (agents as { list?: unknown }).list
-    if (typeof listFn !== 'function') return []
+    const agents = this.ctx.get('agents')
+    if (agents === undefined) return []
     let listed: unknown
     try {
-      listed = (listFn as () => unknown).call(agents)
+      listed = agents.list()
     } catch {
       // Optional agent registry failed; continue without running-agent blockers.
       return []

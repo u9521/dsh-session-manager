@@ -117,7 +117,7 @@ inputs, table headers, secondary rows), and `40px` (main list rows,
 | Page header | Title (`20/28/500`), subtitle (`13/20`), one-line global summary (`Total footprint`, `Reclaimable`, running task or idle), backend badge, version badge, `Refresh` button; embedded mode hides the title and subtitle |
 | Tabs | Five tabs in rendered order: `upgrade`, `oldGenerations`, `archive`, `attachments`, `search` |
 | Breakpoint | Single `@media (max-width: 767px)` breakpoint |
-| Embedded mode | Mounted in `plugins.bundle.config` inside the host Plugin Manager detail page: the outer page owns scrolling (no second scrollbar), the view drops its own max-width, insets, and background, the duplicate title and subtitle are hidden, and the plugin settings page shows the short `meta.detail` description (`docs/DETAIL.md` / `docs/DETAIL.zh.md`) instead of the full README |
+| Embedded mode | Mounted in `plugins.bundle.config` inside the host Plugin Manager settings tab: the outer page owns scrolling (no second scrollbar), the view drops its own max-width, insets, and background, the duplicate title and subtitle are hidden, and `meta.detail` (`README.md` / `README.zh.md`) is rendered in the host's separate details tab |
 
 Below `768px`: the metric strip folds into a 2×2 grid; list rows drop version
 and time columns (archive rows keep their 104px action column); the search query row
@@ -342,8 +342,10 @@ aggregates the component styles into the single injected stylesheet.
 
 ## 4. Extension points and views
 
-`src/client/index.ts` installs every contribution through `ctx.effect` so
-unloading the plugin removes styles, slot entries, menus, and dictionaries.
+The client targets DSH `^0.4.0-rc.1`. `src/client/index.ts` installs
+contributions through fiber-owned `ctx.effect`, `ctx.slots.inject`, and
+`ctx.inject` child scopes so unloading the plugin (or losing an injected host
+service) removes styles, slot entries, menus, and dictionaries.
 The client registers no `main` slot and no `sidebar.panellist` entry; the
 embedded configuration view is contributed through `plugins.bundle.config`
 instead.
@@ -376,9 +378,9 @@ title. The embedded view therefore:
 - hides the duplicate page title (`panel.title`) and subtitle while keeping the
   summary, actions, and task center;
 - relies on the host's standard `meta.detail` mechanism (`locale/en.json` and
-  `locale/zh.json` point at `docs/DETAIL.md` and `docs/DETAIL.zh.md`) to show
-  a short one-line description on the plugin settings page instead of the full
-  README; no CSS hides the host's detail document.
+  `locale/zh.json` point at `README.md` and `README.zh.md`) to show the full
+  localized README in the Plugin Manager's separate details tab; no CSS hides
+  the host's detail document.
 
 The client also registers its dictionaries with `ctx.locale.register(NS,
 { zh, en })` and injects the aggregated stylesheet with
@@ -389,7 +391,7 @@ The client also registers its dictionaries with `ctx.locale.register(NS,
 | Target | Menu id | Order | Items |
 | --- | --- | --- | --- |
 | `session` | `sessionManager.deleteArchived` | `700` | Shown only for archived sessions. `unarchiveArchived` (separator before, after content) calls the unarchive API, notifies success/failure/skipped counts through `contextMenus.notify`, and refreshes the host session list. `deleteArchived` (danger, `failureLabel`) opens the shared delete dialog for the single session and notifies the deleted count and freed bytes on completion |
-| `workspace` | `sessionManager.workspaceSearch` | `280` | `workspaceSearch` (separator before) requests navigation to the `search` tab with `workspaceId`, then opens the Session Manager plugin settings page through the optional `pluginNavigation` service (`ctx.get('pluginNavigation')?.openBundle('dsh-session-manager')`). When `pluginNavigation` is absent, the request stays pending in the plugin-scoped navigation store and is consumed the next time the embedded page mounts |
+| `workspace` | `sessionManager.workspaceSearch` | `280` | `workspaceSearch` (separator before) requests navigation to the `search` tab with `workspaceId`, then opens the Session Manager plugin settings page through the typed `pluginNavigation` service (`pluginNavigation.openBundle('dsh-session-manager')`). Menu contributions mount inside a standard `ctx.inject(['contextMenus', 'workspaces', 'pluginNavigation', 'sessions'], ...)` scope, consistent with `@deepseek-ai/dsh-client-ui-plugin-manager` in `dsh.client.inject` |
 
 ### 4.3 Embedded configuration page and unified header task center
 
@@ -677,8 +679,10 @@ cut seq, and message id so a new target remounts the inspection.
 - **Namespace:** `NS = 'sessionManager'`. `src/client/locale/index.ts` augments
   `@deepseek-ai/dsh-client-ui-slots/client`'s `LocaleNamespaceMap` with this
   namespace, exports `SessionManagerTranslate`, and provides `toTranslator()`
-  for components rendered outside the slot renderer; the fallback translator
-  uses the English dictionary.
+  to widen the injected typed `t` seat to `Translator` for dynamic keys.
+  `createTranslator(en)` builds a standalone translator from the English
+  dictionary for unit tests and standalone rendering (tests pass it explicitly as
+  the `t` prop).
 - **Interpolation:** `{name}` placeholders are replaced from the parameter
   object. Copy for counts, bytes, durations, and countdowns uses localized
   templates; countdown text is supplied through `countdownLabel`.
@@ -695,9 +699,9 @@ cut seq, and message id so a new target remounts the inspection.
   `zh.ts`.
 - **Plugin metadata locales:** `locale/en.json` and `locale/zh.json` provide the
   package metadata title and description (`Session Manager` / `会话管家`) and
-  declare `meta.detail` pointing at `docs/DETAIL.md` and `docs/DETAIL.zh.md`,
-  the one-line descriptions shown on the plugin settings page in place of the
-  full README. The query sub-plugin ships `locale/query/en.json` and
+  declare `meta.detail` pointing at `README.md` and `README.zh.md` for the
+  host Plugin Manager's details tab. The query sub-plugin ships
+  `locale/query/en.json` and
   `locale/query/zh.json` (`Session Manager Search Engine` /
   `会话管家搜索引擎`).
 - **Store and navigation:** the UI store persists only `{ tab,

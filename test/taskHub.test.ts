@@ -304,6 +304,9 @@ test('AttachmentCleanupService: background scan reports stages, caches, cancels,
     const ctx = {
       sessionPersistence: { list: async () => [] },
       sessions: { list: () => [] },
+      get(name: string) {
+        return (ctx as unknown as Record<string, unknown>)[name]
+      },
     } as unknown as Context
 
     const hub = new PluginTaskHub()
@@ -380,6 +383,9 @@ test('OldGenerationService: background scan caches and clean invalidates cache',
       },
       sessions: { get: () => undefined },
       sessionProjections: { get: () => undefined },
+      get(name: string) {
+        return (ctx as unknown as Record<string, unknown>)[name]
+      },
     } as unknown as Context
 
     const hub = new PluginTaskHub()
@@ -435,6 +441,9 @@ test('UpgradeService: cancelling via PluginTaskHub aborts running upgrade and tr
     },
     sessions: { get: () => undefined },
     sessionProjections: { get: () => undefined },
+    get(name: string) {
+      return (ctx as unknown as Record<string, unknown>)[name]
+    },
   } as unknown as Context
 
   const upgrade = new UpgradeService(ctx, {

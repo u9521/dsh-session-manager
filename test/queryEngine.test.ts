@@ -251,8 +251,7 @@ async function createEngineHarness(
     ({
       id: SessionId(id),
       header: entry.header,
-      snapshotEvents: () => [...entry.events],
-      getEvents: () => [...entry.events],
+      readEvents: async () => [...entry.events],
     }) as unknown as Session
 
   const makeHandle = (entry: PersistedEntry): SessionHandle =>
@@ -324,6 +323,8 @@ async function createEngineHarness(
   }
 
   if (options.withWorkspaceRegistry !== false) {
+    const environmentIdOf = (workspaceId: string): string =>
+      `env-${workspaceId}`
     const registry = {
       list: () => {
         if (failRegistryList) {
@@ -332,9 +333,19 @@ async function createEngineHarness(
         return workspaces.map((ws) => ({
           id: ws.id,
           title: ws.title,
-          path: ws.path,
+          defaultEnvironmentId: environmentIdOf(ws.id),
           sessionIds: ws.sessionIds ? ws.sessionIds.map(SessionId) : [],
         }))
+      },
+      environments: {
+        mainDirectory: (id: string): string => {
+          const ws = workspaces.find(
+            (w) => environmentIdOf(w.id) === String(id),
+          )
+          if (ws === undefined)
+            throw new Error(`unknown environment ${String(id)}`)
+          return ws.path
+        },
       },
       get archivedSessionIds() {
         return [...archived].map(SessionId)
@@ -486,7 +497,12 @@ test('query plugin exports match contract and clean rebuild shrinks legacy db', 
 
 test('disabled workspaces perform O(1) early exit with zero persistence scans', async (t) => {
   const h = await createEngineHarness(t)
-  h.workspaces.push({ id: 'w1', title: 'Alpha', path: '/ws/alpha' })
+  h.workspaces.push({
+    id: 'w1',
+    title: 'Alpha',
+    path: '/ws/alpha',
+    sessionIds: ['s1'],
+  })
   h.live.set('s1', {
     header: makeHeader('s1', { cwd: '/ws/alpha' }),
     events: [userMsg(0, 1000, 'streaming text')],
@@ -512,7 +528,12 @@ test('three-timing persistence: streaming zero writes, checkpoint, and 200ms sho
       checkpointIntervalMs: 50,
     },
   })
-  h.workspaces.push({ id: 'w1', title: 'Alpha', path: '/ws/alpha' })
+  h.workspaces.push({
+    id: 'w1',
+    title: 'Alpha',
+    path: '/ws/alpha',
+    sessionIds: ['s-stream', 's-short'],
+  })
   await h.engine.updateWorkspaceConfig({ workspaceId: 'w1', enabled: true })
   await h.engine.waitForIdle('w1')
 
@@ -559,7 +580,12 @@ test('Live Overlay overrides stale FTS5 hits and turn/end flushes after debounce
   const h = await createEngineHarness(t, {
     engineConfig: { turnEndDebounceMs: 60 },
   })
-  h.workspaces.push({ id: 'w1', title: 'Alpha', path: '/ws/alpha' })
+  h.workspaces.push({
+    id: 'w1',
+    title: 'Alpha',
+    path: '/ws/alpha',
+    sessionIds: ['s1'],
+  })
   h.persisted.set('s1', {
     header: makeHeader('s1', { cwd: '/ws/alpha' }),
     revision: 'rev-1',
@@ -602,7 +628,12 @@ test('Live Overlay overrides stale FTS5 hits and turn/end flushes after debounce
 
 test('two-stage retrieval enforces surface=current strictly for host sidebar', async (t) => {
   const h = await createEngineHarness(t)
-  h.workspaces.push({ id: 'w1', title: 'Alpha', path: '/ws/alpha' })
+  h.workspaces.push({
+    id: 'w1',
+    title: 'Alpha',
+    path: '/ws/alpha',
+    sessionIds: ['s-compacted'],
+  })
   h.persisted.set('s-compacted', {
     header: makeHeader('s-compacted', { cwd: '/ws/alpha' }),
     revision: 'rev-1',
@@ -645,7 +676,12 @@ test('two-stage retrieval enforces surface=current strictly for host sidebar', a
 
 test('includeToolResult defaults false and re-indexes when toggled on', async (t) => {
   const h = await createEngineHarness(t)
-  h.workspaces.push({ id: 'w1', title: 'Alpha', path: '/ws/alpha' })
+  h.workspaces.push({
+    id: 'w1',
+    title: 'Alpha',
+    path: '/ws/alpha',
+    sessionIds: ['s-tool'],
+  })
   h.persisted.set('s-tool', {
     header: makeHeader('s-tool', { cwd: '/ws/alpha' }),
     revision: 'rev-1',
@@ -686,7 +722,12 @@ test('includeToolResult defaults false and re-indexes when toggled on', async (t
 
 test('searchEvents rejects disabled workspace while internal tool helper bypasses with maxSeqExclusive', async (t) => {
   const h = await createEngineHarness(t)
-  h.workspaces.push({ id: 'w1', title: 'Alpha', path: '/ws/alpha' })
+  h.workspaces.push({
+    id: 'w1',
+    title: 'Alpha',
+    path: '/ws/alpha',
+    sessionIds: ['s1'],
+  })
   h.live.set('s1', {
     header: makeHeader('s1', { cwd: '/ws/alpha' }),
     events: [
@@ -734,7 +775,12 @@ test('searchEvents rejects disabled workspace while internal tool helper bypasse
 
 test('archive removes index O(1), unarchive rebuilds, and rollback reindexSession leaves zero stale text', async (t) => {
   const h = await createEngineHarness(t)
-  h.workspaces.push({ id: 'w1', title: 'Alpha', path: '/ws/alpha' })
+  h.workspaces.push({
+    id: 'w1',
+    title: 'Alpha',
+    path: '/ws/alpha',
+    sessionIds: ['s1'],
+  })
   h.persisted.set('s1', {
     header: makeHeader('s1', { cwd: '/ws/alpha' }),
     revision: 'rev-1',
@@ -787,7 +833,12 @@ test('archive removes index O(1), unarchive rebuilds, and rollback reindexSessio
 
 test('completeness guard never deletes indexed rows when optional services fail', async (t) => {
   const h = await createEngineHarness(t)
-  h.workspaces.push({ id: 'w1', title: 'Alpha', path: '/ws/alpha' })
+  h.workspaces.push({
+    id: 'w1',
+    title: 'Alpha',
+    path: '/ws/alpha',
+    sessionIds: ['s1'],
+  })
   h.persisted.set('s1', {
     header: makeHeader('s1', { cwd: '/ws/alpha' }),
     revision: 'rev-1',
@@ -810,8 +861,8 @@ test('completeness guard never deletes indexed rows when optional services fail'
 test('fine-grained workspace generation cursor isolates unrelated workspace writes', async (t) => {
   const h = await createEngineHarness(t)
   h.workspaces.push(
-    { id: 'w1', title: 'Alpha', path: '/ws/alpha' },
-    { id: 'w2', title: 'Beta', path: '/ws/beta' },
+    { id: 'w1', title: 'Alpha', path: '/ws/alpha', sessionIds: ['a1', 'a2'] },
+    { id: 'w2', title: 'Beta', path: '/ws/beta', sessionIds: ['b1'] },
   )
   h.persisted.set('a1', {
     header: makeHeader('a1', { cwd: '/ws/alpha', createdAt: 1000 }),
@@ -934,7 +985,12 @@ test('array length limits, task cancellation, compactIndex, and unknown errors',
 
 test('searchSessionsAdvanced returns per-session Top N matches and clamps matchesPerSession', async (t) => {
   const h = await createEngineHarness(t)
-  h.workspaces.push({ id: 'w1', title: 'Alpha', path: '/ws/alpha' })
+  h.workspaces.push({
+    id: 'w1',
+    title: 'Alpha',
+    path: '/ws/alpha',
+    sessionIds: ['s-many'],
+  })
   const events: SessionEvent[] = []
   for (let i = 0; i < 12; i += 1) {
     events.push(userMsg(i, 1000 + i * 10, `needle event ${i}`))
@@ -989,7 +1045,12 @@ test('searchSessionsAdvanced returns per-session Top N matches and clamps matche
 
 test('compaction summaries are strictly down-ranked after raw events but still returned', async (t) => {
   const h = await createEngineHarness(t)
-  h.workspaces.push({ id: 'w1', title: 'Alpha', path: '/ws/alpha' })
+  h.workspaces.push({
+    id: 'w1',
+    title: 'Alpha',
+    path: '/ws/alpha',
+    sessionIds: ['s-compact', 's-only-summary'],
+  })
   h.persisted.set('s-compact', {
     header: makeHeader('s-compact', { cwd: '/ws/alpha' }),
     revision: 'rev-1',
@@ -1073,7 +1134,12 @@ test('compaction summaries are strictly down-ranked after raw events but still r
 
 test('advanced sessions cursor fingerprint includes matchesPerSession', async (t) => {
   const h = await createEngineHarness(t)
-  h.workspaces.push({ id: 'w1', title: 'Alpha', path: '/ws/alpha' })
+  h.workspaces.push({
+    id: 'w1',
+    title: 'Alpha',
+    path: '/ws/alpha',
+    sessionIds: ['s1', 's2'],
+  })
   h.persisted.set('s1', {
     header: makeHeader('s1', { cwd: '/ws/alpha', createdAt: 1000 }),
     revision: 'rev-1',
@@ -1129,7 +1195,12 @@ test('advanced sessions cursor fingerprint includes matchesPerSession', async (t
 
 test('advanced event search seqFrom/seqTo preserve compaction surfaces, pagination, and cursor fingerprint', async (t) => {
   const h = await createEngineHarness(t)
-  h.workspaces.push({ id: 'w1', title: 'Alpha', path: '/ws/alpha' })
+  h.workspaces.push({
+    id: 'w1',
+    title: 'Alpha',
+    path: '/ws/alpha',
+    sessionIds: ['s-seq'],
+  })
   h.persisted.set('s-seq', {
     header: makeHeader('s-seq', { cwd: '/ws/alpha' }),
     revision: 'rev-1',
@@ -1304,7 +1375,12 @@ test('advanced event search seqFrom/seqTo preserve compaction surfaces, paginati
 
 test('synthetic session/title hits respect seq bounds and maxSeqExclusive', async (t) => {
   const h = await createEngineHarness(t)
-  h.workspaces.push({ id: 'w1', title: 'Alpha', path: '/ws/alpha' })
+  h.workspaces.push({
+    id: 'w1',
+    title: 'Alpha',
+    path: '/ws/alpha',
+    sessionIds: ['s-title'],
+  })
   h.persisted.set('s-title', {
     header: makeHeader('s-title', { cwd: '/ws/alpha' }),
     revision: 'rev-1',
@@ -1359,7 +1435,12 @@ test('synthetic session/title hits respect seq bounds and maxSeqExclusive', asyn
 
 test('OR and -exclude work consistently across indexed sessions, live overlay, and title/body interaction', async (t) => {
   const h = await createEngineHarness(t)
-  h.workspaces.push({ id: 'w1', title: 'Alpha', path: '/ws/alpha' })
+  h.workspaces.push({
+    id: 'w1',
+    title: 'Alpha',
+    path: '/ws/alpha',
+    sessionIds: ['s-idx', 's-only-z', 's-live'],
+  })
 
   // Indexed session s-idx has event 0 (positive only) AND event 2 (contains excluded term 失败).
   // Stage-1 session-level recall must NOT drop s-idx because of event 2.

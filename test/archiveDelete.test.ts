@@ -231,16 +231,26 @@ class FakeTracker {
   }
 }
 
+const mainDirectoryByEnvironment = new Map<string, string>()
+
+function environmentIdOf(workspaceId: string): string {
+  return `env-${workspaceId}`
+}
+
 function makeWorkspace(options: {
   id: string
   title: string
-  path: string
+  mainDirectory: string
   sessionIds?: string[]
   events: string[]
 }): Workspace {
+  mainDirectoryByEnvironment.set(
+    environmentIdOf(options.id),
+    options.mainDirectory,
+  )
   return {
     id: options.id,
-    path: options.path,
+    defaultEnvironmentId: environmentIdOf(options.id),
     title: options.title,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
@@ -252,7 +262,6 @@ function makeWorkspace(options: {
     detachSession: async (sessionId: SessionId) => {
       options.events.push('detach:' + options.id + ':' + String(sessionId))
     },
-    status: async () => 'ok',
   } as unknown as Workspace
 }
 
@@ -265,6 +274,15 @@ function makeRegistry(
   return {
     archivedSessionIds,
     list: () => workspaces,
+    environments: {
+      mainDirectory(id: string): string {
+        const dir = mainDirectoryByEnvironment.get(String(id))
+        if (dir === undefined) {
+          throw new Error('unknown environment ' + String(id))
+        }
+        return dir
+      },
+    },
     async unarchiveSession(sessionId: SessionId) {
       const id = String(sessionId)
       events.push('unarchive:' + id)
@@ -336,18 +354,17 @@ function makeTask(id: string, overrides: Partial<FakeTask> = {}): FakeTask {
   }
 }
 
-function makeSchedule(options: {
-  tasks: FakeTask[]
-  catalog?: boolean
-  events: string[]
-}) {
+function makeSchedule(options: { tasks: FakeTask[]; events: string[] }) {
   const tasks = [...options.tasks]
   const calls = {
     catalog: 0,
-    list: [] as Array<{ limit?: number; offset?: number }>,
     edit: [] as string[],
   }
-  const schedule: Record<string, unknown> = {
+  const schedule = {
+    async catalog() {
+      calls.catalog += 1
+      return tasks.map((task) => ({ ...task }))
+    },
     async edit(request: { id: string; action: string }) {
       calls.edit.push(request.id)
       options.events.push('schedule:' + request.action + ':' + request.id)
@@ -361,25 +378,6 @@ function makeSchedule(options: {
       }
       return { id: request.id, code: 'schedule_conflict' }
     },
-  }
-  if (options.catalog !== false) {
-    schedule.catalog = async () => {
-      calls.catalog += 1
-      return tasks.map((task) => ({ ...task }))
-    }
-  }
-  schedule.list = async (request: { limit?: number; offset?: number } = {}) => {
-    calls.list.push(request)
-    const limit = request.limit ?? 100
-    const offset = request.offset ?? 0
-    const page = tasks.slice(offset, offset + limit)
-    return {
-      items: page.map((task) => ({ ...task })),
-      shown: page.length,
-      total: tasks.length,
-      limit,
-      offset,
-    }
   }
   return { schedule, calls, tasks }
 }
@@ -619,15 +617,15 @@ test('listArchived matches workspaces, counts descendants, measures bytes, and i
       makeWorkspace({
         id: 'ws-1',
         title: 'Workspace A',
-        path: '/work/a',
+        mainDirectory: '/work/a',
         sessionIds: ['parent'],
         events,
       }),
       makeWorkspace({
         id: 'ws-2',
         title: 'Workspace B',
-        path: '/work/b',
-        sessionIds: [],
+        mainDirectory: '/work/b',
+        sessionIds: ['older'],
         events,
       }),
     ],
@@ -1039,7 +1037,6 @@ test('inspectDelete classifies direct required and optional schedules', async ()
   })
   const result = await env.service.inspectDelete({ sessionIds: ['s1'] })
   assert.equal(schedule.calls.catalog, 1)
-  assert.equal(schedule.calls.list.length, 0)
   assert.deepEqual(
     result.scheduleBlockers.map((blocker) => blocker.id),
     ['t1', 't2', 't3', 't4', 't5', 't6'],
@@ -1096,48 +1093,6 @@ test('inspectDelete classifies direct required and optional schedules', async ()
   assert.equal(result.summary.requiredScheduleCount, 3)
   assert.equal(result.summary.optionalScheduleCount, 3)
   assert.equal(result.summary.cascadeSubagentCount, 1)
-})
-
-test('inspectDelete falls back to paginated schedule.list when catalog is absent', async () => {
-  const events: string[] = []
-  const tasks: FakeTask[] = []
-  for (let index = 0; index < 500; index += 1) {
-    tasks.push(
-      makeTask('unrelated-' + index, {
-        target: { kind: 'session', sessionId: 'u-' + index },
-        involvedSessionIds: ['u-' + index],
-      }),
-    )
-  }
-  tasks.push(
-    makeTask('match', {
-      target: { kind: 'session', sessionId: 's1' },
-      involvedSessionIds: ['s1'],
-    }),
-  )
-  const schedule = makeSchedule({ tasks, catalog: false, events })
-  const env = createEnv({
-    snapshots: [makeSnapshot('s1', { formatStatus: 'current' })],
-    archived: ['s1'],
-    schedule,
-    events,
-  })
-  const result = await env.service.inspectDelete({ sessionIds: ['s1'] })
-  assert.deepEqual(
-    result.scheduleBlockers.map((blocker) => blocker.id),
-    ['match'],
-  )
-  assert.equal(schedule.calls.list.length, 2)
-  assert.deepEqual(
-    schedule.calls.list.map((request) => ({
-      limit: request.limit,
-      offset: request.offset,
-    })),
-    [
-      { limit: 500, offset: 0 },
-      { limit: 500, offset: 500 },
-    ],
-  )
 })
 
 test('executeDelete enforces rewind/schedule confirmations and the stop gate', async (t: TestContext) => {
@@ -1435,14 +1390,14 @@ test('executeDelete physically deletes targets, cascade, and selected rewinds wh
       makeWorkspace({
         id: 'ws-1',
         title: 'WS1',
-        path: '/work/a',
+        mainDirectory: '/work/a',
         sessionIds: ['root', 'sub', 'rw-keep'],
         events,
       }),
       makeWorkspace({
         id: 'ws-2',
         title: 'WS2',
-        path: '/work/z',
+        mainDirectory: '/work/z',
         sessionIds: ['root'],
         events,
       }),
@@ -1609,7 +1564,7 @@ test('executeDelete records SessionAlreadyOwnedError without deleting files', as
       makeWorkspace({
         id: 'ws-1',
         title: 'WS1',
-        path: '/work/a',
+        mainDirectory: '/work/a',
         sessionIds: ['busy'],
         events,
       }),
@@ -1660,7 +1615,7 @@ test('executeDelete handles missing-on-disk archived sessions and validates targ
       makeWorkspace({
         id: 'ws-1',
         title: 'WS1',
-        path: '/work/a',
+        mainDirectory: '/work/a',
         sessionIds: ['ghost'],
         events,
       }),

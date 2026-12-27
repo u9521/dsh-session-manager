@@ -32,7 +32,7 @@ const ID = 'dsh-session-manager'
  * the purity gate below refuses unknown `@deepseek-ai/*` imports instead of
  * duplicating a runtime identity.
  *
- * In DSH 0.3.0-rc.x:
+ * In DSH 0.4.0-rc.1:
  * - `@deepseek-ai/dsh-client-web` (`getStaticModules()`) seeds
  *   `@deepseek-ai/cordis`, `zod`, and `@deepseek-ai/dsh-client-store`.
  * - `@deepseek-ai/dsh-client-ui-react` (an `immediately: true` composition row)
@@ -42,7 +42,7 @@ const ID = 'dsh-session-manager'
  *   cordis services, NOT module-table entries: collaborate through `ctx` and
  *   keep imports type-only.
  *
- * Verified against DSH 0.3.0-rc.3 (`@deepseek-ai/dsh-web-frontend` +
+ * Verified against DSH 0.4.0-rc.1 (`@deepseek-ai/dsh-web-frontend` +
  * `@deepseek-ai/dsh-client-ui-react` + `@deepseek-ai/dsh/docs/subsystems/client-modules.md`).
  */
 const PLATFORM_MODULES = [

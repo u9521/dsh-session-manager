@@ -6,8 +6,6 @@
  * `DatabaseSync` handle.
  */
 import { randomUUID } from 'node:crypto'
-import { realpath } from 'node:fs/promises'
-import { resolve } from 'node:path'
 import { type Context, Service, type Fiber } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import {
@@ -257,7 +255,7 @@ interface LogicalSessionEntry {
 
 interface CorpusOwnershipResult {
   workspaces: Workspace[]
-  canonicalPaths: Map<string, string>
+  mainDirectories: Map<string, string>
   archivedIds: Set<string>
   sessions: Map<string, LogicalSessionEntry>
   complete: boolean
@@ -337,35 +335,6 @@ interface MatchedSessionCandidate {
   bestMatch: MatchedEventInternal
   matches: MatchedEventInternal[]
   rankScore: number
-}
-
-interface RealpathCacheEntry {
-  value: string
-  expiresAt: number
-}
-
-type OptionalServiceName =
-  'sessionPersistence' | 'workspaceRegistry' | 'storageDomain' | 'sessionTitle'
-
-function optionalService<K extends OptionalServiceName>(
-  ctx: Context,
-  name: K,
-): Context[K] | undefined {
-  const getter = (ctx as { get?: (key: string) => unknown }).get
-  if (typeof getter === 'function') {
-    try {
-      const value = getter.call(ctx, name)
-      if (value !== undefined) return value as Context[K]
-    } catch {
-      // Optional host service lookup; fall back to direct property access.
-    }
-  }
-  try {
-    return (ctx as unknown as Record<string, unknown>)[name] as
-      Context[K] | undefined
-  } catch {
-    return undefined
-  }
 }
 
 function emptyDbStats(dbPath: string | null): SearchDbStats {
@@ -981,7 +950,6 @@ export class WorkspaceSessionQueryEngine
   private readonly instanceId = randomUUID()
   private readonly configStore = new WorkspaceIndexConfigStore()
   private readonly lruCache: SessionEventLruCache
-  private readonly realpathCache = new Map<string, RealpathCacheEntry>()
   private readonly sessionWorkspaceHint = new Map<string, string>()
   private readonly enabledWorkspaceIdsCache = new Set<string>()
   private readonly dirtySessions = new Map<string, DirtySessionState>()
@@ -1021,60 +989,57 @@ export class WorkspaceSessionQueryEngine
     )
     this.dbStats = emptyDbStats(this.config.path)
 
-    this.persistenceService = optionalService(ctx, 'sessionPersistence')
-    this.workspaceRegistryService = optionalService(ctx, 'workspaceRegistry')
-    this.storageDomainService = optionalService(ctx, 'storageDomain')
+    this.persistenceService = ctx.get('sessionPersistence')
+    this.workspaceRegistryService = ctx.get('workspaceRegistry')
+    this.storageDomainService = ctx.get('storageDomain')
 
-    const injectFn = (ctx as { inject?: unknown }).inject
-    if (typeof injectFn === 'function') {
-      this.optionalFibers.push(
-        ctx.inject(['sessionPersistence'], (childCtx) => {
-          const service = childCtx.sessionPersistence
-          this.persistenceService = service
-          childCtx.effect(
-            () => () => {
-              if (this.persistenceService === service) {
-                this.persistenceService = undefined
-              }
-            },
-            'workspaceQuery.persistence',
-          )
-        }),
-        ctx.inject(['workspaceRegistry'], (childCtx) => {
-          const service = childCtx.workspaceRegistry
-          this.workspaceRegistryService = service
-          this.sessionWorkspaceHint.clear()
-          childCtx.effect(
-            () => () => {
-              if (this.workspaceRegistryService === service) {
-                this.workspaceRegistryService = undefined
-              }
-            },
-            'workspaceQuery.workspaceRegistry',
-          )
-        }),
-        ctx.inject(['storageDomain'], (childCtx) => {
-          const service = childCtx.storageDomain
-          this.storageDomainService = service
-          if (this.workerClient !== undefined && !this.closed) {
-            void this.configStore
-              .attachStorageDomain(service)
-              .then(() => {
-                this.syncEnabledWorkspaceCache()
-              })
-              .catch(() => {})
-          }
-          childCtx.effect(
-            () => () => {
-              if (this.storageDomainService === service) {
-                this.storageDomainService = undefined
-              }
-            },
-            'workspaceQuery.storageDomain',
-          )
-        }),
-      )
-    }
+    this.optionalFibers.push(
+      ctx.inject(['sessionPersistence'], (childCtx) => {
+        const service = childCtx.sessionPersistence
+        this.persistenceService = service
+        childCtx.effect(
+          () => () => {
+            if (this.persistenceService === service) {
+              this.persistenceService = undefined
+            }
+          },
+          'workspaceQuery.persistence',
+        )
+      }),
+      ctx.inject(['workspaceRegistry'], (childCtx) => {
+        const service = childCtx.workspaceRegistry
+        this.workspaceRegistryService = service
+        this.sessionWorkspaceHint.clear()
+        childCtx.effect(
+          () => () => {
+            if (this.workspaceRegistryService === service) {
+              this.workspaceRegistryService = undefined
+            }
+          },
+          'workspaceQuery.workspaceRegistry',
+        )
+      }),
+      ctx.inject(['storageDomain'], (childCtx) => {
+        const service = childCtx.storageDomain
+        this.storageDomainService = service
+        if (this.workerClient !== undefined && !this.closed) {
+          void this.configStore
+            .attachStorageDomain(service)
+            .then(() => {
+              this.syncEnabledWorkspaceCache()
+            })
+            .catch(() => {})
+        }
+        childCtx.effect(
+          () => () => {
+            if (this.storageDomainService === service) {
+              this.storageDomainService = undefined
+            }
+          },
+          'workspaceQuery.storageDomain',
+        )
+      }),
+    )
 
     ctx.effect(
       () => async () => {
@@ -1130,33 +1095,31 @@ export class WorkspaceSessionQueryEngine
     await this.configStore.open(client, this.getStorageDomain())
     this.syncEnabledWorkspaceCache()
 
-    const onFn = (this.ctx as { on?: unknown }).on
-    if (typeof onFn === 'function') {
-      this.ctx.on('session/event', (session, event) => {
-        this.handleSessionEvent(session, event)
-      })
-      this.ctx.on('session/created', (session) => {
-        this.handleSessionCreated(session)
-      })
-      this.ctx.on('session/disposed', (session) => {
-        this.handleSessionDisposed(session)
-      })
-      this.ctx.on('workspace/session-archived', (request) => {
-        this.handleSessionArchived(String(request.sessionId))
-      })
-      this.ctx.on('workspace/session-unarchiving', (request) => {
-        this.handleSessionUnarchiving(String(request.sessionId))
-      })
-      this.ctx.on('domain/changed', (change) => {
-        if (change.domain === 'workspace') {
-          this.realpathCache.clear()
-          this.sessionWorkspaceHint.clear()
-          if (this.enabledWorkspaceIdsCache.size > 0) {
-            this.scheduleWorkspaceSync()
-          }
+    this.ctx.on('session/event', (session, event) => {
+      this.trackBackground(
+        this.handleSessionEvent(session, event).catch(() => {}),
+      )
+    })
+    this.ctx.on('session/created', (session) => {
+      this.handleSessionCreated(session)
+    })
+    this.ctx.on('session/disposed', (session) => {
+      this.trackBackground(this.handleSessionDisposed(session).catch(() => {}))
+    })
+    this.ctx.on('workspace/session-archived', (request) => {
+      this.handleSessionArchived(String(request.sessionId))
+    })
+    this.ctx.on('workspace/session-unarchiving', (request) => {
+      this.handleSessionUnarchiving(String(request.sessionId))
+    })
+    this.ctx.on('domain/changed', (change) => {
+      if (change.domain === 'workspace') {
+        this.sessionWorkspaceHint.clear()
+        if (this.enabledWorkspaceIdsCache.size > 0) {
+          this.scheduleWorkspaceSync()
         }
-      })
-    }
+      }
+    })
 
     this.checkpointInterval = setInterval(() => {
       this.runLongTurnCheckpointTick()
@@ -1216,7 +1179,6 @@ export class WorkspaceSessionQueryEngine
     }
     this.dirtySessions.clear()
     this.lruCache.clear()
-    this.realpathCache.clear()
     this.sessionWorkspaceHint.clear()
 
     if (this.activeTask !== null) {
@@ -1303,22 +1265,15 @@ export class WorkspaceSessionQueryEngine
   }
 
   private getPersistence(): SessionPersistence | undefined {
-    return (
-      this.persistenceService ?? optionalService(this.ctx, 'sessionPersistence')
-    )
+    return this.persistenceService ?? this.ctx.get('sessionPersistence')
   }
 
   private getWorkspaceRegistry(): WorkspaceRegistry | undefined {
-    return (
-      this.workspaceRegistryService ??
-      optionalService(this.ctx, 'workspaceRegistry')
-    )
+    return this.workspaceRegistryService ?? this.ctx.get('workspaceRegistry')
   }
 
   private getStorageDomain(): DomainFacility | undefined {
-    return (
-      this.storageDomainService ?? optionalService(this.ctx, 'storageDomain')
-    )
+    return this.storageDomainService ?? this.ctx.get('storageDomain')
   }
 
   private requireWorker(): QueryWorkerClient {
@@ -1399,7 +1354,6 @@ export class WorkspaceSessionQueryEngine
         this.lastDataVersion = currentVersion
         await this.configStore.reloadFromPersistence()
         this.syncEnabledWorkspaceCache()
-        this.realpathCache.clear()
         this.sessionWorkspaceHint.clear()
         this.lruCache.clear()
       }
@@ -1422,7 +1376,7 @@ export class WorkspaceSessionQueryEngine
     complete: boolean
   } {
     const registry = this.getWorkspaceRegistry()
-    if (registry === undefined || typeof registry.list !== 'function') {
+    if (registry === undefined) {
       return { workspaces: [], complete: false }
     }
     try {
@@ -1458,90 +1412,36 @@ export class WorkspaceSessionQueryEngine
     return found
   }
 
-  private async resolveCanonicalPath(rawPath: string): Promise<string> {
-    const now = Date.now()
-    const cached = this.realpathCache.get(rawPath)
-    if (cached !== undefined && cached.expiresAt > now) {
-      this.realpathCache.delete(rawPath)
-      this.realpathCache.set(rawPath, cached)
-      return cached.value
-    }
-    if (cached !== undefined) {
-      this.realpathCache.delete(rawPath)
-    }
-    let resolved: string
+  /** Main directory of a workspace's default environment for display. */
+  private workspaceMainDirectory(ws: Workspace): string | null {
+    const registry = this.getWorkspaceRegistry()
+    if (registry === undefined) return null
     try {
-      resolved = await realpath(rawPath)
+      return registry.environments.mainDirectory(ws.defaultEnvironmentId)
     } catch {
-      resolved = resolve(rawPath)
+      return null
     }
-    if (this.realpathCache.size >= this.config.realpathCacheMaxEntries) {
-      const oldest = this.realpathCache.keys().next().value
-      if (oldest !== undefined) this.realpathCache.delete(oldest)
-    }
-    this.realpathCache.set(rawPath, {
-      value: resolved,
-      expiresAt: now + this.config.realpathCacheTtlMs,
-    })
-    return resolved
   }
 
   /**
    * Resolve a session's workspace id using in-memory registry state only
    * (never calls `persistence.list()`).
    */
-  private resolveWorkspaceForSessionFast(
-    sessionId: string,
-    cwd: string | undefined,
-  ): string {
+  private resolveWorkspaceForSessionFast(sessionId: string): string {
     const hinted = this.sessionWorkspaceHint.get(sessionId)
     if (hinted !== undefined) return hinted
     const { workspaces } = this.listRegisteredWorkspacesSafe()
     for (const ws of workspaces) {
-      if ((ws.sessionIds ?? []).some((id) => String(id) === sessionId)) {
+      if (ws.sessionIds.some((id) => String(id) === sessionId)) {
         this.sessionWorkspaceHint.set(sessionId, ws.id)
         return ws.id
-      }
-    }
-    if (cwd !== undefined && cwd.length > 0) {
-      const normalizedCwd = resolve(cwd)
-      for (const ws of workspaces) {
-        if (resolve(ws.path) === normalizedCwd) {
-          this.sessionWorkspaceHint.set(sessionId, ws.id)
-          return ws.id
-        }
-        const cachedWsPath = this.realpathCache.get(ws.path)
-        if (
-          cachedWsPath !== undefined &&
-          cachedWsPath.expiresAt > Date.now() &&
-          cachedWsPath.value === normalizedCwd
-        ) {
-          this.sessionWorkspaceHint.set(sessionId, ws.id)
-          return ws.id
-        }
       }
     }
     return UNGROUPED_WORKSPACE_ID
   }
 
-  private async resolveWorkspaceForHeader(
-    sessionId: string,
-    cwd: string | undefined,
-  ): Promise<string> {
-    const fast = this.resolveWorkspaceForSessionFast(sessionId, cwd)
-    if (fast !== UNGROUPED_WORKSPACE_ID) return fast
-    const { workspaces } = this.listRegisteredWorkspacesSafe()
-    if (cwd !== undefined && cwd.length > 0) {
-      const cwdCanon = await this.resolveCanonicalPath(cwd)
-      for (const ws of workspaces) {
-        const wsCanon = await this.resolveCanonicalPath(ws.path)
-        if (wsCanon === cwdCanon) {
-          this.sessionWorkspaceHint.set(sessionId, ws.id)
-          return ws.id
-        }
-      }
-    }
-    return UNGROUPED_WORKSPACE_ID
+  private async resolveWorkspaceForHeader(sessionId: string): Promise<string> {
+    return this.resolveWorkspaceForSessionFast(sessionId)
   }
 
   private async collectCorpusOwnership(
@@ -1552,21 +1452,17 @@ export class WorkspaceSessionQueryEngine
       this.listRegisteredWorkspacesSafe()
     const archivedIds = this.getArchivedIdSet()
     const sessionToWorkspace = new Map<string, string>()
-    const pathToWorkspace = new Map<string, string>()
-    const canonicalPaths = new Map<string, string>()
+    const mainDirectories = new Map<string, string>()
 
     for (const ws of workspaces) {
-      for (const sid of ws.sessionIds ?? []) {
+      for (const sid of ws.sessionIds) {
         const id = String(sid)
         if (!sessionToWorkspace.has(id)) {
           sessionToWorkspace.set(id, ws.id)
         }
       }
-      const canon = await this.resolveCanonicalPath(ws.path)
-      canonicalPaths.set(ws.id, canon)
-      if (!pathToWorkspace.has(canon)) {
-        pathToWorkspace.set(canon, ws.id)
-      }
+      const mainDirectory = this.workspaceMainDirectory(ws)
+      if (mainDirectory !== null) mainDirectories.set(ws.id, mainDirectory)
     }
 
     const sessions = new Map<string, LogicalSessionEntry>()
@@ -1613,21 +1509,12 @@ export class WorkspaceSessionQueryEngine
       if (direct !== undefined) {
         entry.workspaceId = direct
         this.sessionWorkspaceHint.set(entry.id, direct)
-        continue
-      }
-      if (entry.header.cwd !== undefined && entry.header.cwd.length > 0) {
-        const cwdCanon = await this.resolveCanonicalPath(entry.header.cwd)
-        const matched = pathToWorkspace.get(cwdCanon)
-        if (matched !== undefined) {
-          entry.workspaceId = matched
-          this.sessionWorkspaceHint.set(entry.id, matched)
-        }
       }
     }
 
     return {
       workspaces,
-      canonicalPaths,
+      mainDirectories,
       archivedIds,
       sessions,
       complete: registryComplete && persistenceComplete,
@@ -1877,10 +1764,7 @@ export class WorkspaceSessionQueryEngine
   private handleSessionCreated(session: Session): void {
     if (this.closed || this.enabledWorkspaceIdsCache.size === 0) return
     const sessionId = String(session.id)
-    const workspaceId = this.resolveWorkspaceForSessionFast(
-      sessionId,
-      session.header.cwd,
-    )
+    const workspaceId = this.resolveWorkspaceForSessionFast(sessionId)
     if (
       !this.enabledWorkspaceIdsCache.has(workspaceId) ||
       this.getArchivedIdSet().has(sessionId)
@@ -1890,14 +1774,14 @@ export class WorkspaceSessionQueryEngine
     this.sessionWorkspaceHint.set(sessionId, workspaceId)
   }
 
-  private handleSessionEvent(session: Session, event?: SessionEvent): void {
+  private async handleSessionEvent(
+    session: Session,
+    event?: SessionEvent,
+  ): Promise<void> {
     // Line 1 O(1) early exit when all workspaces are disabled.
     if (this.closed || this.enabledWorkspaceIdsCache.size === 0) return
     const sessionId = String(session.id)
-    const workspaceId = this.resolveWorkspaceForSessionFast(
-      sessionId,
-      session.header.cwd,
-    )
+    const workspaceId = this.resolveWorkspaceForSessionFast(sessionId)
     if (
       !this.enabledWorkspaceIdsCache.has(workspaceId) ||
       this.getArchivedIdSet().has(sessionId)
@@ -1908,12 +1792,13 @@ export class WorkspaceSessionQueryEngine
     let resolvedEvent = event
     if (resolvedEvent === undefined) {
       try {
-        const events = session.snapshotEvents()
+        const events = await session.readEvents()
         if (events.length > 0) resolvedEvent = events[events.length - 1]
       } catch {
         // Session may already be disposed; treat missing snapshot as no event.
       }
     }
+    if (this.closed) return
     const eventSeq =
       resolvedEvent !== undefined ? Number(resolvedEvent.seq) : -1
     const eventType =
@@ -1950,13 +1835,10 @@ export class WorkspaceSessionQueryEngine
     }
   }
 
-  private handleSessionDisposed(session: Session): void {
+  private async handleSessionDisposed(session: Session): Promise<void> {
     if (this.closed || this.enabledWorkspaceIdsCache.size === 0) return
     const sessionId = String(session.id)
-    const workspaceId = this.resolveWorkspaceForSessionFast(
-      sessionId,
-      session.header.cwd,
-    )
+    const workspaceId = this.resolveWorkspaceForSessionFast(sessionId)
     this.lruCache.invalidateSession(sessionId)
 
     if (
@@ -1969,10 +1851,11 @@ export class WorkspaceSessionQueryEngine
 
     let events: SessionEvent[] = []
     try {
-      events = [...session.snapshotEvents()]
+      events = [...(await session.readEvents())]
     } catch {
       events = []
     }
+    if (this.closed) return
     const title = this.resolveTitleSync(session.header, session, events)
     const dirty = this.getOrCreateDirtyState(
       sessionId,
@@ -1990,8 +1873,8 @@ export class WorkspaceSessionQueryEngine
       persisted: false,
       workspaceId,
     }
-    this.trackBackground(
-      this.enqueueSessionReindex(sessionId, 'high', 'disposed').catch(() => {}),
+    await this.enqueueSessionReindex(sessionId, 'high', 'disposed').catch(
+      () => {},
     )
   }
 
@@ -2073,12 +1956,10 @@ export class WorkspaceSessionQueryEngine
     liveSession: Session | undefined,
     events: readonly SessionEvent[],
   ): string {
-    const titleService = optionalService(this.ctx, 'sessionTitle') as
-      | { get?: (session: Session) => { title?: unknown } | undefined }
-      | undefined
-    if (liveSession !== undefined && typeof titleService?.get === 'function') {
+    const titleService = this.ctx.get('sessionTitle')
+    if (liveSession !== undefined) {
       try {
-        const title = titleService.get(liveSession)?.title
+        const title = titleService?.get(liveSession)?.title
         if (typeof title === 'string' && title.trim().length > 0) return title
       } catch {
         // Optional title service failed; fall back to folded events/persistence.
@@ -2090,48 +1971,20 @@ export class WorkspaceSessionQueryEngine
   }
 
   private async resolveTitle(
-    sessionId: string,
     header: SessionHeader,
     liveSession: Session | undefined,
     events: readonly SessionEvent[],
   ): Promise<string> {
-    const titleService = optionalService(this.ctx, 'sessionTitle') as
-      | {
-          readTitle?: (id: SessionId) => Promise<unknown>
-          get?: (session: Session) => { title?: unknown } | undefined
-        }
-      | undefined
-    if (
-      titleService !== undefined &&
-      typeof titleService.readTitle === 'function'
-    ) {
-      try {
-        const result = await titleService.readTitle(SessionId(sessionId))
-        if (typeof result === 'string' && result.trim().length > 0) {
-          return result
-        }
-        if (
-          typeof result === 'object' &&
-          result !== null &&
-          typeof (result as { title?: unknown }).title === 'string' &&
-          (result as { title: string }).title.trim().length > 0
-        ) {
-          return (result as { title: string }).title
-        }
-      } catch {
-        // Optional title read failed; fall back to in-memory resolution.
-      }
-    }
     return this.resolveTitleSync(header, liveSession, events)
   }
 
-  private quickRevisionFor(
+  private async quickRevisionFor(
     entry: LogicalSessionEntry,
     config: WorkspaceIndexConfig,
-  ): string {
+  ): Promise<string> {
     const flags = `${entry.workspaceId}:${config.includeToolResult ? 1 : 0}:${TOKENIZER_VERSION}`
     if (entry.liveSession !== undefined) {
-      const events = entry.liveSession.snapshotEvents()
+      const events = await entry.liveSession.readEvents()
       const lastSeq =
         events.length > 0 ? Number(events[events.length - 1]!.seq) : -1
       return `live:${events.length}:${lastSeq}:${flags}:${entry.snapshot?.revision ?? ''}`
@@ -2162,13 +2015,8 @@ export class WorkspaceSessionQueryEngine
       persisted = persisted || overrideSnapshot.persisted
       live = false
     } else if (entry.liveSession !== undefined) {
-      events = entry.liveSession.snapshotEvents()
-      title = await this.resolveTitle(
-        entry.id,
-        header,
-        entry.liveSession,
-        events,
-      )
+      events = await entry.liveSession.readEvents()
+      title = await this.resolveTitle(header, entry.liveSession, events)
     } else if (entry.snapshot !== undefined) {
       const persistence = this.getPersistence()
       if (persistence === undefined) {
@@ -2181,15 +2029,15 @@ export class WorkspaceSessionQueryEngine
       )
       header = cold.header
       events = cold.events
-      title = await this.resolveTitle(entry.id, header, undefined, events)
+      title = await this.resolveTitle(header, undefined, events)
     } else {
-      title = await this.resolveTitle(entry.id, header, undefined, [])
+      title = await this.resolveTitle(header, undefined, [])
     }
 
     const revision =
       overrideSnapshot !== undefined
         ? `disposed:${events.length}:${events.length > 0 ? Number(events[events.length - 1]!.seq) : -1}:${entry.workspaceId}:${config.includeToolResult ? 1 : 0}:${TOKENIZER_VERSION}`
-        : this.quickRevisionFor(entry, config)
+        : await this.quickRevisionFor(entry, config)
 
     return {
       sessionId: entry.id,
@@ -2286,7 +2134,7 @@ export class WorkspaceSessionQueryEngine
         continue
       }
       const existing = existingById.get(entry.id)
-      const rev = this.quickRevisionFor(entry, config)
+      const rev = await this.quickRevisionFor(entry, config)
       if (
         existing === undefined ||
         existing.revision !== rev ||
@@ -2438,15 +2286,7 @@ export class WorkspaceSessionQueryEngine
       try {
         snapshot = await persistence.stat(SessionId(sessionId))
       } catch {
-        // Fallback: try list only when stat is missing
-        if (typeof persistence.stat !== 'function') {
-          try {
-            const list = await persistence.list()
-            snapshot = list.find((s) => String(s.header.id) === sessionId)
-          } catch {
-            // Session stat/list unavailable; treat the session as not found.
-          }
-        }
+        // Session stat unavailable; treat the session as not found.
       }
     }
 
@@ -2460,7 +2300,7 @@ export class WorkspaceSessionQueryEngine
 
     const workspaceId =
       disposedSnapshot?.workspaceId ??
-      (await this.resolveWorkspaceForHeader(sessionId, header.cwd))
+      (await this.resolveWorkspaceForHeader(sessionId))
     task.snapshot.workspaceId = workspaceId
     task.snapshot.workspaceTitle = this.workspaceTitleFor(workspaceId)
 
@@ -2785,7 +2625,7 @@ export class WorkspaceSessionQueryEngine
     return this.buildWorkspaceSummary(
       workspaceId,
       ws?.title ?? '',
-      ws ? await this.resolveCanonicalPath(ws.path) : null,
+      ws ? this.workspaceMainDirectory(ws) : null,
       totalSessions,
       stat,
     )
@@ -2824,7 +2664,7 @@ export class WorkspaceSessionQueryEngine
         this.buildWorkspaceSummary(
           ws.id,
           ws.title,
-          corpus.canonicalPaths.get(ws.id) ?? ws.path,
+          corpus.mainDirectories.get(ws.id) ?? null,
           countsByWs.get(ws.id) ?? 0,
           statsByWs.get(ws.id),
         ),
@@ -3064,7 +2904,7 @@ export class WorkspaceSessionQueryEngine
 
     const liveSession = this.ctx.sessions.get(SessionId(sessionId))
     if (liveSession !== undefined) {
-      const events = liveSession.snapshotEvents()
+      const events = await liveSession.readEvents()
       const title =
         this.resolveTitleSync(liveSession.header, liveSession, events) ||
         fallbackTitle ||
@@ -3077,10 +2917,7 @@ export class WorkspaceSessionQueryEngine
         persisted = parts.length > 6 && parts[6]!.length > 0
       } else {
         const persistence = this.getPersistence()
-        if (
-          persistence !== undefined &&
-          typeof persistence.stat === 'function'
-        ) {
+        if (persistence !== undefined) {
           try {
             persisted =
               (await persistence.stat(SessionId(sessionId))) !== undefined
@@ -3114,7 +2951,7 @@ export class WorkspaceSessionQueryEngine
     }
 
     let rev = revisionHint
-    if (rev === undefined && typeof persistence.stat === 'function') {
+    if (rev === undefined) {
       try {
         rev = String(
           (await persistence.stat(SessionId(sessionId)))?.revision ?? '',
@@ -3144,12 +2981,7 @@ export class WorkspaceSessionQueryEngine
         SessionId(sessionId),
         signal,
       )
-      const title = await this.resolveTitle(
-        sessionId,
-        cold.header,
-        undefined,
-        cold.events,
-      )
+      const title = await this.resolveTitle(cold.header, undefined, cold.events)
       const docs = buildSessionEventSearchDocuments(
         SessionId(sessionId),
         cold.events,
@@ -3672,10 +3504,7 @@ export class WorkspaceSessionQueryEngine
     const workspaceId =
       indexedRow?.workspaceId ??
       (liveSession !== undefined
-        ? await this.resolveWorkspaceForHeader(
-            sessionId,
-            liveSession.header.cwd,
-          )
+        ? await this.resolveWorkspaceForHeader(sessionId)
         : undefined)
 
     if (workspaceId === undefined || !this.configStore.isEnabled(workspaceId)) {
@@ -3972,23 +3801,17 @@ export class WorkspaceSessionQueryEngine
 
     let workspaceId = indexedRow?.workspaceId
     if (workspaceId === undefined && liveSession !== undefined) {
-      workspaceId = await this.resolveWorkspaceForHeader(
-        sessionId,
-        liveSession.header.cwd,
-      )
+      workspaceId = await this.resolveWorkspaceForHeader(sessionId)
     } else if (
       workspaceId === undefined &&
       !options.skipWorkspaceEnabledCheck
     ) {
       const persistence = this.getPersistence()
-      if (persistence !== undefined && typeof persistence.stat === 'function') {
+      if (persistence !== undefined) {
         try {
           const stat = await persistence.stat(SessionId(sessionId))
           if (stat !== undefined) {
-            workspaceId = await this.resolveWorkspaceForHeader(
-              sessionId,
-              stat.header.cwd,
-            )
+            workspaceId = await this.resolveWorkspaceForHeader(sessionId)
           }
         } catch {
           // Stat lookup is best-effort for workspace resolution.

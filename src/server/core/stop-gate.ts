@@ -13,37 +13,13 @@ import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-jobs'
 import type {} from '@deepseek-ai/dsh-api-terminal-controller'
-import type {} from '@deepseek-ai/dsh-workspace'
+import type { SessionActivity } from '@deepseek-ai/dsh-workspace'
 import type {
   DeleteIdleLiveSession,
   SessionOrigin,
   StopGateBlocker,
 } from '../../types.ts'
 import type { AgentDisposeTracker } from './agent-tracker.ts'
-
-type OptionalServiceName =
-  'agents' | 'jobs' | 'terminalController' | 'subagents' | 'sessions'
-
-function optionalService<K extends OptionalServiceName>(
-  ctx: Context,
-  name: K,
-): Context[K] | undefined {
-  const getter = (ctx as { get?: (name: string) => unknown }).get
-  if (typeof getter === 'function') {
-    try {
-      const value = getter.call(ctx, name)
-      if (value !== undefined) return value as Context[K]
-    } catch {
-      // Optional host service lookup; fall through to direct property access.
-    }
-  }
-  try {
-    return (ctx as unknown as Record<string, unknown>)[name] as
-      Context[K] | undefined
-  } catch {
-    return undefined
-  }
-}
 
 export interface StopGateOptions {
   /** Session ids to inspect (deduplicated). */
@@ -124,11 +100,8 @@ export async function checkStopGate(
     options.includeSubagentCatalogRoots !== undefined &&
     options.includeSubagentCatalogRoots.length > 0
   ) {
-    const subagents = optionalService(ctx, 'subagents')
-    if (
-      subagents !== undefined &&
-      typeof subagents.listDescendants === 'function'
-    ) {
+    const subagents = ctx.get('subagents')
+    if (subagents !== undefined) {
       for (const root of options.includeSubagentCatalogRoots) {
         throwIfAborted(options.signal)
         try {
@@ -161,20 +134,15 @@ export async function checkStopGate(
   const idleLiveSessions: DeleteIdleLiveSession[] = []
   const idleSeen = new Set<string>()
 
-  const agents = optionalService(ctx, 'agents')
-  const jobs = optionalService(ctx, 'jobs')
-  const terminalController = optionalService(ctx, 'terminalController')
-  const sessions = optionalService(ctx, 'sessions')
-  const hasWaterfall =
-    typeof (ctx as { waterfall?: unknown }).waterfall === 'function'
+  const agents = ctx.get('agents')
+  const jobs = ctx.get('jobs')
+  const terminalController = ctx.get('terminalController')
+  const sessions = ctx.get('sessions')
 
   for (const id of checkIds) {
     throwIfAborted(options.signal)
     const title = options.resolveTitle?.(id) ?? null
-    const agent =
-      agents !== undefined && typeof agents.get === 'function'
-        ? agents.get(SessionId(id))
-        : undefined
+    const agent = agents?.get(SessionId(id))
     const agentRunning = agent?.status === 'running'
 
     if (agentRunning) {
@@ -187,7 +155,7 @@ export async function checkStopGate(
     }
 
     const hitJobIds = new Set<string>()
-    if (jobs !== undefined && typeof jobs.list === 'function') {
+    if (jobs !== undefined) {
       let jobList: ReturnType<typeof jobs.list> = []
       try {
         jobList = jobs.list(SessionId(id)) ?? []
@@ -210,10 +178,7 @@ export async function checkStopGate(
       }
     }
 
-    if (
-      terminalController !== undefined &&
-      typeof terminalController.list === 'function'
-    ) {
+    if (terminalController !== undefined) {
       let terminals: ReturnType<typeof terminalController.list> = []
       try {
         terminals = terminalController.list(SessionId(id)) ?? []
@@ -235,32 +200,10 @@ export async function checkStopGate(
       }
     }
 
-    if (hasWaterfall) {
-      let activities: readonly {
-        readonly kind: string
-        readonly items?: readonly {
-          readonly id: string
-          readonly label?: string
-        }[]
-      }[] = []
+    {
+      let activities: readonly SessionActivity[] = []
       try {
-        activities = await (
-          ctx as unknown as {
-            waterfall: (
-              name: string,
-              request: { sessionId: SessionId },
-              next: () => Promise<readonly never[]>,
-            ) => Promise<
-              readonly {
-                readonly kind: string
-                readonly items?: readonly {
-                  readonly id: string
-                  readonly label?: string
-                }[]
-              }[]
-            >
-          }
-        ).waterfall(
+        activities = await ctx.waterfall(
           'workspace/session-activity',
           { sessionId: SessionId(id) },
           async () => [],
@@ -273,7 +216,7 @@ export async function checkStopGate(
         activities = []
       }
 
-      for (const activity of activities ?? []) {
+      for (const activity of activities) {
         const kind = String(activity.kind)
         if (kind === 'schedule' && options.ignoreScheduleActivity === true) {
           continue
@@ -343,10 +286,7 @@ export async function checkStopGate(
       }
     }
 
-    const sessionLive =
-      sessions !== undefined && typeof sessions.get === 'function'
-        ? sessions.get(SessionId(id)) !== undefined
-        : false
+    const sessionLive = sessions?.get(SessionId(id)) !== undefined
     const live = sessionLive || agent !== undefined
     if (live && !agentRunning) {
       if (options.tracker?.has(id) === true) {

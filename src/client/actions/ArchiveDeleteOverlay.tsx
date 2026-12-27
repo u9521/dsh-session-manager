@@ -12,13 +12,13 @@ export interface ArchiveDeleteOverlayProps {
   /** Plugin-scoped dialog store opened by the session context menu. */
   deleteStore: ArchiveDeleteDialogStore
   /** Namespace-bound translate seat injected by the `shell.overlay` slot. */
-  t?: SessionManagerTranslate
+  t: SessionManagerTranslate
   /** Host document portal factory injected by the slot renderer. */
-  useDocumentPortal?: DocumentPortalFactory
-  /** Best-effort host session list refresh passed to the dialog. */
-  refreshHostSessions?: () => Promise<void>
-  /** Best-effort host notification helper. */
-  notify?: (text: string, success?: boolean) => void
+  useDocumentPortal: DocumentPortalFactory
+  /** Host session list refresh passed to the dialog. */
+  refreshHostSessions: () => Promise<void>
+  /** Host notification helper. */
+  notify: (text: string, success?: boolean) => void
 }
 
 /**
@@ -52,7 +52,6 @@ export function ArchiveDeleteOverlay({
         sessionIds={state.sessionIds}
         titleHint={state.titleHint}
         t={translate}
-        useDocumentPortal={useDocumentPortal}
         onClose={() => {
           deleteStore.close()
         }}
@@ -62,7 +61,7 @@ export function ArchiveDeleteOverlay({
             return
           }
           if (result.errors.length === 0) {
-            notify?.(
+            notify(
               translate('contextMenu.deleted', {
                 count: result.deletedSessions.length,
                 bytes: formatBytes(result.freedBytes),

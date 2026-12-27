@@ -62,32 +62,9 @@ export function detectBackendKind(
   return detectBackend(snapshots).backend
 }
 
-type OptionalServiceName = 'workspaceRegistry' | 'agents' | 'sessionTitle'
-
-function optionalService<K extends OptionalServiceName>(
-  ctx: Context,
-  name: K,
-): Context[K] | undefined {
-  const getter = (ctx as { get?: (name: string) => unknown }).get
-  if (typeof getter === 'function') {
-    try {
-      const value = getter.call(ctx, name)
-      if (value !== undefined) return value as Context[K]
-    } catch {
-      // Optional host service lookup; fall through to direct property access.
-    }
-  }
-  try {
-    return (ctx as unknown as Record<string, unknown>)[name] as
-      Context[K] | undefined
-  } catch {
-    return undefined
-  }
-}
-
 /** The registry-global archived session ids, as a fresh set. */
 export function readArchivedSessionIds(ctx: Context): ReadonlySet<string> {
-  const registry = optionalService(ctx, 'workspaceRegistry')
+  const registry = ctx.get('workspaceRegistry')
   return new Set<string>(registry?.archivedSessionIds ?? [])
 }
 
@@ -98,9 +75,7 @@ export function isSessionLive(ctx: Context, id: string): boolean {
 
 /** Whether a live agent for the session is currently running. */
 export function isSessionRunning(ctx: Context, id: string): boolean {
-  return (
-    optionalService(ctx, 'agents')?.get(SessionId(id))?.status === 'running'
-  )
+  return ctx.get('agents')?.get(SessionId(id))?.status === 'running'
 }
 
 /** Runtime flags gathered for one stored session. */
@@ -143,7 +118,7 @@ export function readSessionTitle(
 ): string | null {
   const liveSession = ctx.sessions.get(header.id)
   if (liveSession !== undefined) {
-    const titleService = optionalService(ctx, 'sessionTitle')
+    const titleService = ctx.get('sessionTitle')
     if (titleService !== undefined) {
       try {
         const title = titleService.get(liveSession)?.title

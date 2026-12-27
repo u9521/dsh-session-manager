@@ -19,7 +19,7 @@ import {
   formatVersion,
   shortId,
 } from '../format.ts'
-import { toTranslator, type Translator } from '../locale/index.ts'
+import type { Translator } from '../locale/index.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { Banner } from '../ui/Banner.tsx'
 import { BatchBar } from '../ui/BatchBar.tsx'
@@ -80,7 +80,7 @@ function currentVersionOf(
 
 export interface OldGenerationsSectionProps {
   /** Namespace-bound translator; English is used when omitted. */
-  t?: Translator
+  t: Translator
   /** Increment to trigger a rescan from the parent page or an upgrade settling. */
   refreshToken?: number
   /** True when the host backend cannot serve cleanup writes. */
@@ -109,7 +109,7 @@ export function OldGenerationsSection({
   onTasksActivity,
   activeScanTask = null,
 }: OldGenerationsSectionProps) {
-  const translate = t ?? toTranslator(undefined)
+  const translate = t
   const headingId = useId()
   const [scan, setScan] = useState<OldGenerationScanResult | null>(null)
   const [loading, setLoading] = useState(true)

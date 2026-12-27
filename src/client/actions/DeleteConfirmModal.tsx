@@ -9,14 +9,13 @@ import type {
 import { executeDelete, inspectDelete } from '../api.ts'
 import { errorMessage } from '../errors.ts'
 import { formatBytes, shortId } from '../format.ts'
-import { toTranslator, type Translator } from '../locale/index.ts'
+import type { Translator } from '../locale/index.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { Banner } from '../ui/Banner.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Checkbox } from '../ui/Checkbox.tsx'
 import { ConfirmDialog, type ConfirmDangerLevel } from '../ui/ConfirmDialog.tsx'
 import { IconRefresh } from '../ui/Icons.tsx'
-import type { DocumentPortalFactory } from '../ui/PortalContext.tsx'
 import { SkeletonList } from '../ui/Skeleton.tsx'
 
 export interface DeleteConfirmModalProps {
@@ -24,16 +23,14 @@ export interface DeleteConfirmModalProps {
   sessionIds: readonly string[]
   /** Optional display title hint shown while the initial inspect request runs. */
   titleHint?: string
-  /** Namespace-bound translator; English is used when omitted. */
-  t?: Translator
-  /** Optional host document portal factory when rendered outside PortalProvider. */
-  useDocumentPortal?: DocumentPortalFactory
+  /** Namespace-bound translator. */
+  t: Translator
   /** Called to close the modal (ignored while execution is in flight). */
   onClose: () => void
   /** Called once permanent deletion succeeds (before closing). */
   onDeleted?: (result: DeleteExecuteResult) => void
   /** Best-effort host session list refresh after deletion succeeds. */
-  refreshHostSessions?: () => Promise<void>
+  refreshHostSessions: () => Promise<void>
   /** Wakes the page header unified background task center. */
   onTasksActivity?: () => void
 }
@@ -50,13 +47,12 @@ export function DeleteConfirmModal({
   sessionIds,
   titleHint,
   t,
-  useDocumentPortal,
   onClose,
   onDeleted,
   refreshHostSessions,
   onTasksActivity,
 }: DeleteConfirmModalProps) {
-  const translate = t ?? toTranslator(undefined)
+  const translate = t
   const [inspect, setInspect] = useState<DeleteInspectResult | null>(null)
   const [inspecting, setInspecting] = useState(true)
   const [inspectError, setInspectError] = useState<unknown>(null)
@@ -284,7 +280,7 @@ export function DeleteConfirmModal({
     onTasksActivityRef.current?.()
     if (!mountedRef.current) return
     try {
-      await refreshHostSessions?.()
+      await refreshHostSessions()
     } catch {
       // Host refresh is best-effort; deletion already succeeded.
     }
@@ -384,7 +380,6 @@ export function DeleteConfirmModal({
         void handleExecute()
       }}
       maxWidth={560}
-      useDocumentPortal={useDocumentPortal}
     >
       {executeError ? (
         <Banner

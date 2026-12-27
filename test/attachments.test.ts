@@ -195,6 +195,7 @@ function makeScannerContext(options: ScannerContextOptions = {}): Context {
       list: () => liveSessions,
     },
     get(name: string) {
+      if (name === 'sessions') return ctx.sessions
       if (name !== 'storageDomain' || projcacheRows === undefined) {
         return undefined
       }
@@ -246,6 +247,7 @@ function makeServiceContext(options: ServiceContextOptions = {}): Context {
       list: () => liveSessions,
     },
     get(name: string) {
+      if (name === 'sessions') return ctx.sessions
       if (name === 'attachments') return options.attachmentsService
       if (name === 'agents') {
         return {

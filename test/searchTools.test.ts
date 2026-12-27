@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { buildSessionEventSearchDocuments } from '@deepseek-ai/dsh-session-query'
 import { WORKSPACE_SEARCH_ENGINE_TAG } from '../src/server/routes.ts'
 import { ScopedAgentToolRegistry } from '../src/server/tools/agent-registry.ts'
@@ -58,6 +59,7 @@ interface MockSession {
     origin?: string
   }
   events: MockEvent[]
+  readEvents: () => Promise<MockEvent[]>
 }
 
 interface MockAgent {
@@ -73,7 +75,12 @@ function makeSession(
     id,
     header: { id, cwd, createdAt: 1000 },
     events,
+    readEvents: async () => events,
   }
+}
+
+function toolExec(agent: MockAgent): ToolRunContext {
+  return { agent } as unknown as ToolRunContext
 }
 
 function createHarness(
@@ -82,7 +89,7 @@ function createHarness(
     workspaces?: Array<{
       id: string
       title: string
-      path: string
+      mainDirectory: string
       sessionIds: string[]
     }>
     archivedSessionIds?: string[]
@@ -123,6 +130,18 @@ function createHarness(
   const sessionMap = new Map<string, MockSession>()
   for (const s of options.sessions ?? []) sessionMap.set(s.id, s)
   for (const a of agentsList) sessionMap.set(a.session.id, a.session)
+
+  const workspaceMainDirectories = new Map<string, string>()
+  const workspaceList = (options.workspaces ?? []).map((workspace) => {
+    const environmentId = `env-${workspace.id}`
+    workspaceMainDirectories.set(environmentId, workspace.mainDirectory)
+    return {
+      id: workspace.id,
+      title: workspace.title,
+      defaultEnvironmentId: environmentId,
+      sessionIds: workspace.sessionIds,
+    }
+  })
 
   let includedRegistry:
     Pick<ScopedAgentToolRegistry, 'get' | 'getAll'> | undefined
@@ -337,7 +356,16 @@ function createHarness(
     },
     workspaceRegistry: {
       archivedSessionIds: options.archivedSessionIds ?? [],
-      list: () => options.workspaces ?? [],
+      list: () => workspaceList,
+      environments: {
+        mainDirectory(id: string): string {
+          const dir = workspaceMainDirectories.get(String(id))
+          if (dir === undefined) {
+            throw new Error('unknown environment ' + String(id))
+          }
+          return dir
+        },
+      },
     },
     sessions: {
       get: (id: string) => sessionMap.get(id),
@@ -348,6 +376,9 @@ function createHarness(
 
   const ctx = {
     get: (name: string) => services[name],
+    effect: () => () => {},
+    inject: () => ({ dispose: async () => {} }),
+    provide: () => () => {},
     on: (event: string, listener: (...args: unknown[]) => void) => {
       if (!eventListeners.has(event)) eventListeners.set(event, new Set())
       eventListeners.get(event)!.add(listener)
@@ -576,7 +607,7 @@ test('ScopedAgentToolRegistry exposes all tools unscoped and hides/exposes per a
     description: name,
     parameters: { type: 'object' },
     output: {
-      schema: { type: 'string' },
+      schema: { type: 'string' as const },
       render: (_args: unknown, v: unknown) => [
         { type: 'text' as const, text: String(v) },
       ],
@@ -613,8 +644,8 @@ test('KV cache stability, dynamic prompt withdrawal, and 6 refresh triggers', as
   const agentA: MockAgent = { session: sessionA }
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa'] },
-      { id: 'ws-b', title: 'Beta', path: '/ws/b', sessionIds: ['sb'] },
+      { id: 'ws-a', title: 'Alpha', mainDirectory: '', sessionIds: ['sa'] },
+      { id: 'ws-b', title: 'Beta', mainDirectory: '', sessionIds: ['sb'] },
     ],
     enabledWorkspaceIds: ['ws-a', 'ws-b'],
     agents: [agentA],
@@ -715,7 +746,7 @@ test('session_search returns structured hint without disk scan on unindexed work
   const agentA: MockAgent = { session: sessionA }
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa'] },
+      { id: 'ws-a', title: 'Alpha', mainDirectory: '', sessionIds: ['sa'] },
     ],
     enabledWorkspaceIds: [],
     agents: [agentA],
@@ -727,7 +758,7 @@ test('session_search returns structured hint without disk scan on unindexed work
   assert.ok(tool)
   const raw = (await tool.execute(
     { query: 'hello' },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   const parsed = JSON.parse(raw) as {
     ok: boolean
@@ -761,7 +792,7 @@ test('self session_event_search includes shadowed + log-only and strictly blocks
       type: 'user/message',
       time: 300,
       data: { text: 'summary' },
-      surfaceOp: { op: 'replace', target: [1] },
+      surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 },
     },
     { seq: 4, type: 'turn/start', time: 400, data: {} },
     {
@@ -774,7 +805,7 @@ test('self session_event_search includes shadowed + log-only and strictly blocks
   const agentA: MockAgent = { session: sessionA }
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa'] },
+      { id: 'ws-a', title: 'Alpha', mainDirectory: '', sessionIds: ['sa'] },
     ],
     enabledWorkspaceIds: [],
     agents: [agentA],
@@ -785,7 +816,7 @@ test('self session_event_search includes shadowed + log-only and strictly blocks
   const eventSearch = h.manager.registry.get('session_event_search', agentA)!
   const out = (await eventSearch.execute(
     { query: 'needle' },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(out, /seq 1 \| user\/message \| shadowed/)
   assert.match(out, /seq 2 \| tool\/call \| log-only/)
@@ -795,21 +826,21 @@ test('self session_event_search includes shadowed + log-only and strictly blocks
   // Self session_event_trace and session_event_read also block seq >= currentTurnStartSeq (4).
   const traceTool = h.manager.registry.get('session_event_trace', agentA)!
   const blockedTrace = JSON.parse(
-    (await traceTool.execute({ seq: 5 }, { agent: agentA })) as string,
+    (await traceTool.execute({ seq: 5 }, toolExec(agentA))) as string,
   ) as { ok: boolean; reason: string }
   assert.equal(blockedTrace.ok, false)
   assert.equal(blockedTrace.reason, 'current_turn_restricted')
 
   const allowedTrace = (await traceTool.execute(
     { seq: 1 },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(allowedTrace, /Replaced by: 5/)
   assert.match(allowedTrace, /Direct derived events: 6/)
 
   const readTool = h.manager.registry.get('session_event_read', agentA)!
   const blockedRead = JSON.parse(
-    (await readTool.execute({ seq: 4 }, { agent: agentA })) as string,
+    (await readTool.execute({ seq: 4 }, toolExec(agentA))) as string,
   ) as { ok: boolean; reason: string }
   assert.equal(blockedRead.ok, false)
   assert.equal(blockedRead.reason, 'current_turn_restricted')
@@ -823,9 +854,9 @@ test('session_event_read caps output at 16 KiB and cross_workspace enforces allo
   const huge = 'x'.repeat(30 * 1024)
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa'] },
-      { id: 'ws-b', title: 'Beta', path: '/ws/b', sessionIds: ['sb'] },
-      { id: 'ws-c', title: 'Secret', path: '/ws/c', sessionIds: ['sc'] },
+      { id: 'ws-a', title: 'Alpha', mainDirectory: '', sessionIds: ['sa'] },
+      { id: 'ws-b', title: 'Beta', mainDirectory: '', sessionIds: ['sb'] },
+      { id: 'ws-c', title: 'Secret', mainDirectory: '', sessionIds: ['sc'] },
     ],
     enabledWorkspaceIds: ['ws-a', 'ws-b', 'ws-c'],
     agents: [agentA],
@@ -844,12 +875,12 @@ test('session_event_read caps output at 16 KiB and cross_workspace enforces allo
       ancestors: [{ header: { id: 'sc', cwd: '/ws/c', createdAt: 900 } }],
       descendants: [
         {
-          record: { header: { id: 'sb', cwd: '/ws/b', createdAt: 1100 } },
-          children: [],
+          session: { header: { id: 'sb', cwd: '/ws/b', createdAt: 1100 } },
+          descendants: [],
         },
         {
-          record: { header: { id: 'sc', cwd: '/ws/c', createdAt: 1200 } },
-          children: [],
+          session: { header: { id: 'sc', cwd: '/ws/c', createdAt: 1200 } },
+          descendants: [],
         },
       ],
       complete: true,
@@ -908,7 +939,7 @@ test('session_event_read caps output at 16 KiB and cross_workspace enforces allo
   const readTool = h.manager.registry.get('session_event_read', agentA)!
   const readOut = (await readTool.execute(
     { seq: 1 },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.ok(Buffer.byteLength(readOut, 'utf8') <= MAX_EVENT_READ_BYTES)
   assert.match(readOut, /truncated at 16 KiB limit/)
@@ -917,7 +948,7 @@ test('session_event_read caps output at 16 KiB and cross_workspace enforces allo
   const crossTool = h.manager.registry.get(CROSS_WORKSPACE_TOOL_NAME, agentA)!
   const crossOut = (await crossTool.execute(
     { query: 'beta', workspace_ids: ['ws-b', 'ws-c'], matches_per_session: 5 },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(crossOut, /workspaceId=ws-b/)
   assert.equal(h.getLastSearchRequest()?.matchesPerSession, 5)
@@ -928,13 +959,13 @@ test('session_event_read caps output at 16 KiB and cross_workspace enforces allo
   const evTool = h.manager.registry.get('session_event_search', agentA)!
   const okCrossEv = (await evTool.execute(
     { session_id: 'sb', query: 'beta' },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(okCrossEv, /matched beta/)
   const deniedCrossEv = JSON.parse(
     (await evTool.execute(
       { session_id: 'sc', query: 'secret' },
-      { agent: agentA },
+      toolExec(agentA),
     )) as string,
   ) as { ok: boolean; reason: string }
   assert.equal(deniedCrossEv.ok, false)
@@ -942,7 +973,7 @@ test('session_event_read caps output at 16 KiB and cross_workspace enforces allo
 
   // session_trace allows ws-b and redacts ws-c.
   const traceTool = h.manager.registry.get('session_trace', agentA)!
-  const traceOut = (await traceTool.execute({}, { agent: agentA })) as string
+  const traceOut = (await traceTool.execute({}, toolExec(agentA))) as string
   assert.match(traceOut, /sb \|/)
   assert.match(traceOut, /\[outside workspace boundary\]/)
   assert.match(traceOut, /\[outside workspace subtree\]/)
@@ -1054,7 +1085,12 @@ test('session_search schema removes include_current_session, exposes matches_per
   let returnHuge = false
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa', 'sb'] },
+      {
+        id: 'ws-a',
+        title: 'Alpha',
+        mainDirectory: '',
+        sessionIds: ['sa', 'sb'],
+      },
     ],
     enabledWorkspaceIds: ['ws-a'],
     agents: [agentA],
@@ -1171,7 +1207,7 @@ test('session_search schema removes include_current_session, exposes matches_per
   // Always excludes current session (sa), forwards limit+1 and default matchesPerSession=3.
   const out = (await searchTool.execute(
     { query: 'alpha', limit: 5 },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.equal(h.getLastSearchRequest()?.limit, 6)
   assert.equal(
@@ -1190,7 +1226,7 @@ test('session_search schema removes include_current_session, exposes matches_per
     () =>
       searchTool.execute(
         { query: 'alpha', matches_per_session: 99 },
-        { agent: agentA },
+        toolExec(agentA),
       ),
     /matches_per_session must be an integer between 1 and 10/,
   )
@@ -1199,7 +1235,7 @@ test('session_search schema removes include_current_session, exposes matches_per
   returnHuge = true
   const hugeOut = (await searchTool.execute(
     { query: 'alpha', limit: 10, matches_per_session: 3 },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.ok(Buffer.byteLength(hugeOut, 'utf8') <= MAX_TOOL_SEARCH_OUTPUT_BYTES)
   assert.match(hugeOut, /truncated at 24 KiB limit/)
@@ -1218,7 +1254,8 @@ test('current-session-only mode exposes only 3 tools, blocks other sessions, and
       seq: 2,
       type: 'user/message',
       time: 200,
-      data: { text: 'summary', surfaceOp: { op: 'replace', target: [1] } },
+      data: { text: 'summary' },
+      surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 },
     },
     { seq: 3, type: 'turn/start', time: 300, data: {} },
     {
@@ -1231,7 +1268,12 @@ test('current-session-only mode exposes only 3 tools, blocks other sessions, and
   const agentA: MockAgent = { session: sessionA }
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa', 'sb'] },
+      {
+        id: 'ws-a',
+        title: 'Alpha',
+        mainDirectory: '',
+        sessionIds: ['sa', 'sb'],
+      },
     ],
     enabledWorkspaceIds: [],
     agents: [agentA],
@@ -1295,7 +1337,7 @@ test('current-session-only mode exposes only 3 tools, blocks other sessions, and
   const evSearch = h.manager.registry.get('session_event_search', agentA)!
   const selfSearch = (await evSearch.execute(
     { query: 'needle' },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(selfSearch, /seq 1/)
   assert.doesNotMatch(selfSearch, /seq 4/)
@@ -1303,22 +1345,22 @@ test('current-session-only mode exposes only 3 tools, blocks other sessions, and
   const evTrace = h.manager.registry.get('session_event_trace', agentA)!
   const selfTrace = (await evTrace.execute(
     { seq: 1 },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(selfTrace, /Replaced by: 2/)
   const blockedTrace = JSON.parse(
-    (await evTrace.execute({ seq: 4 }, { agent: agentA })) as string,
+    (await evTrace.execute({ seq: 4 }, toolExec(agentA))) as string,
   ) as { ok: boolean; reason: string }
   assert.equal(blockedTrace.reason, 'current_turn_restricted')
 
   const evRead = h.manager.registry.get('session_event_read', agentA)!
   const selfRead = (await evRead.execute(
     { seq: 1 },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(selfRead, /remember needle token/)
   const blockedRead = JSON.parse(
-    (await evRead.execute({ seq: 3 }, { agent: agentA })) as string,
+    (await evRead.execute({ seq: 3 }, toolExec(agentA))) as string,
   ) as { ok: boolean; reason: string }
   assert.equal(blockedRead.reason, 'current_turn_restricted')
 
@@ -1329,7 +1371,7 @@ test('current-session-only mode exposes only 3 tools, blocks other sessions, and
     [evRead, { session_id: 'sb', seq: 1 }],
   ] as const) {
     const res = JSON.parse(
-      (await tool.execute(args, { agent: agentA })) as string,
+      (await tool.execute(args, toolExec(agentA))) as string,
     ) as {
       ok: boolean
       reason: string
@@ -1368,7 +1410,7 @@ test('searchInMemoryEvents strictly ranks non-compaction events before compactio
       type: 'user/message',
       time: 400,
       data: { text: 'topic replace summary' },
-      surfaceOp: { op: 'replace', target: [1, 2] },
+      surfaceOp: { op: 'replace', startSeq: 1, endSeq: 2 },
     },
     {
       seq: 5,
@@ -1399,7 +1441,7 @@ test('searchInMemoryEvents strictly ranks non-compaction events before compactio
   const agentA: MockAgent = { session: sessionA }
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa'] },
+      { id: 'ws-a', title: 'Alpha', mainDirectory: '', sessionIds: ['sa'] },
     ],
     enabledWorkspaceIds: [],
     agents: [agentA],
@@ -1408,7 +1450,7 @@ test('searchInMemoryEvents strictly ranks non-compaction events before compactio
   const evSearch = h.manager.registry.get('session_event_search', agentA)!
   const out = (await evSearch.execute(
     { query: 'topic', seq_from: 1, seq_to: 8, limit: 10 },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   const seqOrder = [...out.matchAll(/seq (\d+) \|/g)].map((m) => Number(m[1]))
   assert.deepEqual(seqOrder, [2, 1, 8, 7, 6, 5, 4, 3])
@@ -1419,7 +1461,7 @@ test('agent/created { agent, source } exposes base tools for PTC enumeration and
   const agentA: MockAgent = { session: sessionA }
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa'] },
+      { id: 'ws-a', title: 'Alpha', mainDirectory: '', sessionIds: ['sa'] },
     ],
     enabledWorkspaceIds: ['ws-a'],
   })
@@ -1446,28 +1488,7 @@ test('agent/created { agent, source } exposes base tools for PTC enumeration and
   )
 
   // Real DSH payload: { agent } clears activeAgents + registry binding.
-  h.emit('agent/disposed', { agent: agentA })
-  assert.equal(h.manager.getExposureSnapshot().activeAgentCount, 0)
-  assert.deepEqual(h.manager.registry.getVisibleNames(agentA), [])
-})
-
-test('agent lifecycle listeners remain compatible with bare Agent payloads', async (t: TestContext) => {
-  const sessionA = makeSession('sa', '/ws/a')
-  const agentA: MockAgent = { session: sessionA }
-  const h = createHarness(t, {
-    workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa'] },
-    ],
-    enabledWorkspaceIds: ['ws-a'],
-  })
-  await h.manager.updatePolicy({ global: { toolsEnabled: true } })
-  h.emit('agent/created', agentA)
-  assert.equal(h.manager.getExposureSnapshot().activeAgentCount, 1)
-  assert.deepEqual(
-    h.manager.registry.getVisibleNames(agentA).slice().sort(),
-    [...BASE_TOOL_NAMES].sort(),
-  )
-  h.emit('agent/disposed', agentA)
+  h.emit('agent/disposed', toolExec(agentA))
   assert.equal(h.manager.getExposureSnapshot().activeAgentCount, 0)
   assert.deepEqual(h.manager.registry.getVisibleNames(agentA), [])
 })
@@ -1477,7 +1498,7 @@ test('missing agent scope self-heals on first scoped query and hides when the gl
   const agentA: MockAgent = { session: sessionA }
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa'] },
+      { id: 'ws-a', title: 'Alpha', mainDirectory: '', sessionIds: ['sa'] },
     ],
     enabledWorkspaceIds: ['ws-a'],
   })
@@ -1508,7 +1529,7 @@ test('tools.include failure warns and suppresses the prompt section to avoid spl
   const agentA: MockAgent = { session: sessionA }
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa'] },
+      { id: 'ws-a', title: 'Alpha', mainDirectory: '', sessionIds: ['sa'] },
     ],
     enabledWorkspaceIds: ['ws-a'],
     agents: [agentA],
@@ -1590,7 +1611,7 @@ test('self session_event_search engine path forwards seq bounds and preserves sh
   }> = []
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa'] },
+      { id: 'ws-a', title: 'Alpha', mainDirectory: '', sessionIds: ['sa'] },
     ],
     enabledWorkspaceIds: [],
     agents: [agentA],
@@ -1652,7 +1673,7 @@ test('self session_event_search engine path forwards seq bounds and preserves sh
 
   const shadowed = (await eventSearch.execute(
     { query: 'needle', surfaces: ['shadowed'], seq_to: 2 },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(shadowed, /seq 0 \| user\/message \| shadowed/)
   assert.match(shadowed, /seq 1 \| assistant\/message \| shadowed/)
@@ -1668,7 +1689,7 @@ test('self session_event_search engine path forwards seq bounds and preserves sh
 
   const current = (await eventSearch.execute(
     { query: 'needle', surfaces: ['current'], seq_to: 2 },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(current, /seq 2 \| user\/message \| current/)
   assert.doesNotMatch(current, /seq 0 \|/)
@@ -1678,7 +1699,7 @@ test('self session_event_search engine path forwards seq bounds and preserves sh
 
   const unbounded = (await eventSearch.execute(
     { query: 'needle' },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(unbounded, /seq 0 \| user\/message \| shadowed/)
   assert.match(unbounded, /seq 1 \| assistant\/message \| shadowed/)
@@ -1695,7 +1716,7 @@ test('self session_event_search engine path forwards seq bounds and preserves sh
       seq_from: 1,
       seq_to: 2,
     },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(ranged, /seq 1 \| assistant\/message \| shadowed/)
   assert.doesNotMatch(ranged, /seq 0 \|/)
@@ -1747,7 +1768,7 @@ test('self session_event_search fallback recognizes DSH replace ranges and keeps
   const agentA: MockAgent = { session: sessionA }
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa'] },
+      { id: 'ws-a', title: 'Alpha', mainDirectory: '', sessionIds: ['sa'] },
     ],
     enabledWorkspaceIds: [],
     agents: [agentA],
@@ -1757,7 +1778,7 @@ test('self session_event_search fallback recognizes DSH replace ranges and keeps
 
   const shadowed = (await eventSearch.execute(
     { query: 'needle', surfaces: ['shadowed'], seq_from: 0, seq_to: 3 },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(shadowed, /seq 0 \| user\/message \| shadowed/)
   assert.match(shadowed, /seq 2 \| assistant\/message \| shadowed/)
@@ -1767,7 +1788,7 @@ test('self session_event_search fallback recognizes DSH replace ranges and keeps
 
   const unboundedShadowed = (await eventSearch.execute(
     { query: 'needle', surfaces: ['shadowed'] },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(unboundedShadowed, /seq 0 \| user\/message \| shadowed/)
   assert.match(unboundedShadowed, /seq 2 \| assistant\/message \| shadowed/)
@@ -1775,7 +1796,7 @@ test('self session_event_search fallback recognizes DSH replace ranges and keeps
 
   const current = (await eventSearch.execute(
     { query: 'needle', surfaces: ['current'], seq_from: 0, seq_to: 4 },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(current, /seq 3 \| user\/message \| current/)
   assert.match(current, /seq 4 \| developer\/message \| current/)
@@ -1786,7 +1807,7 @@ test('self session_event_search fallback recognizes DSH replace ranges and keeps
 
   const all = (await eventSearch.execute(
     { query: 'needle', seq_from: 0, seq_to: 3 },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(all, /seq 0 \| user\/message \| shadowed/)
   assert.match(all, /seq 1 \| tool\/call \| log-only/)
@@ -1796,7 +1817,7 @@ test('self session_event_search fallback recognizes DSH replace ranges and keeps
 
   const logOnly = (await eventSearch.execute(
     { query: 'needle', surfaces: ['log-only'], seq_from: 0, seq_to: 3 },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(logOnly, /seq 1 \| tool\/call \| log-only/)
   assert.doesNotMatch(logOnly, /seq 0 \|/)
@@ -1815,7 +1836,7 @@ test('session_event_search forwards seq_from/seq_to to engine for other sessions
       {
         id: 'ws-a',
         title: 'Alpha',
-        path: '/ws/a',
+        mainDirectory: '',
         sessionIds: ['sa', 'sb'],
       },
     ],
@@ -1858,7 +1879,7 @@ test('session_event_search forwards seq_from/seq_to to engine for other sessions
       seq_to: 5,
       limit: 10,
     },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(out, /seq 4 \| user\/message \| current/)
   assert.match(out, /forwarded needle/)
@@ -1903,7 +1924,9 @@ test('session_event_search fallback supports OR and -exclude queries', async (t:
   ])
   const agentA: MockAgent = { session: sessionA }
   const h = createHarness(t, {
-    workspaces: [{ id: 'ws-a', title: 'A', path: '/ws/a', sessionIds: ['sa'] }],
+    workspaces: [
+      { id: 'ws-a', title: 'A', mainDirectory: '', sessionIds: ['sa'] },
+    ],
     enabledWorkspaceIds: [],
     agents: [agentA],
     sessions: [sessionA],
@@ -1913,7 +1936,7 @@ test('session_event_search fallback supports OR and -exclude queries', async (t:
 
   const orCjk = (await evTool.execute(
     { query: '会话搜索 OR 失败' },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(orCjk, /seq 1 /)
   assert.match(orCjk, /seq 2 /)
@@ -1921,7 +1944,7 @@ test('session_event_search fallback supports OR and -exclude queries', async (t:
 
   const orAscii = (await evTool.execute(
     { query: 'PluginManager OR zsearch' },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(orAscii, /seq 3 /)
   assert.match(orAscii, /seq 4 /)
@@ -1929,13 +1952,13 @@ test('session_event_search fallback supports OR and -exclude queries', async (t:
 
   const excl = (await evTool.execute(
     { query: '会话搜索 -失败' },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(excl, /seq 1 /)
   assert.doesNotMatch(excl, /seq 2 /)
 
   await assert.rejects(
-    () => evTool.execute({ query: '-失败' }, { agent: agentA }),
+    () => evTool.execute({ query: '-失败' }, toolExec(agentA)),
     /positive/i,
   )
 })
@@ -1945,10 +1968,10 @@ test('session_search and cross_workspace_session_search forward OR/-exclude and 
   const agentA: MockAgent = { session: sessionA }
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa'] },
-      { id: 'ws-b', title: 'Beta', path: '/ws/b', sessionIds: [] },
-      { id: 'ws-c', title: 'Gamma', path: '/ws/c', sessionIds: [] },
-      { id: 'ws-unidx', title: 'Unindexed', path: '/ws/u', sessionIds: [] },
+      { id: 'ws-a', title: 'Alpha', mainDirectory: '', sessionIds: ['sa'] },
+      { id: 'ws-b', title: 'Beta', mainDirectory: '', sessionIds: [] },
+      { id: 'ws-c', title: 'Gamma', mainDirectory: '', sessionIds: [] },
+      { id: 'ws-unidx', title: 'Unindexed', mainDirectory: '', sessionIds: [] },
     ],
     enabledWorkspaceIds: ['ws-a', 'ws-b', 'ws-c'],
     agents: [agentA],
@@ -1982,7 +2005,7 @@ test('session_search and cross_workspace_session_search forward OR/-exclude and 
   })
 
   const searchTool = h.manager.registry.get('session_search', agentA)!
-  await searchTool.execute({ query: '会话搜索 -失败' }, { agent: agentA })
+  await searchTool.execute({ query: '会话搜索 -失败' }, toolExec(agentA))
   assert.equal(h.getLastSearchRequest()?.query, '会话搜索 -失败')
 
   const crossTool = h.manager.registry.get(CROSS_WORKSPACE_TOOL_NAME, agentA)!
@@ -1993,7 +2016,7 @@ test('session_search and cross_workspace_session_search forward OR/-exclude and 
       query: 'PluginManager OR zsearch',
       workspace_ids: ['ws-a', 'ws-missing', 'ws-unidx', 'ws-c', 'ws-a'],
     },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.ok(allSkipped.startsWith('No matching sessions found.\n'))
   assert.match(
@@ -2007,7 +2030,7 @@ test('session_search and cross_workspace_session_search forward OR/-exclude and 
       query: 'PluginManager OR zsearch',
       workspace_ids: ['ws-a', 'ws-b', 'ws-missing'],
     },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.deepEqual(h.getLastSearchRequest()?.workspaceIds, ['ws-b'])
   assert.equal(h.getLastSearchRequest()?.query, 'PluginManager OR zsearch')
@@ -2034,7 +2057,7 @@ test('cross_workspace_session_search returns plain text when no other indexed wo
   const agentA: MockAgent = { session: sessionA }
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa'] },
+      { id: 'ws-a', title: 'Alpha', mainDirectory: '', sessionIds: ['sa'] },
     ],
     enabledWorkspaceIds: ['ws-a'],
     agents: [agentA],
@@ -2047,7 +2070,7 @@ test('cross_workspace_session_search returns plain text when no other indexed wo
   const crossTool = h.manager.registry.get(CROSS_WORKSPACE_TOOL_NAME, agentA)!
   const emptyOut = (await crossTool.execute(
     { query: 'alpha' },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.equal(
     emptyOut,
@@ -2055,7 +2078,7 @@ test('cross_workspace_session_search returns plain text when no other indexed wo
   )
   const skippedSelf = (await crossTool.execute(
     { query: 'alpha', workspace_ids: ['ws-a'] },
-    { agent: agentA },
+    toolExec(agentA),
   )) as string
   assert.match(
     skippedSelf,
@@ -2075,8 +2098,8 @@ test('tool integer parameters reject out-of-range and non-integer values', async
   const agentA: MockAgent = { session: sessionA }
   const h = createHarness(t, {
     workspaces: [
-      { id: 'ws-a', title: 'Alpha', path: '/ws/a', sessionIds: ['sa'] },
-      { id: 'ws-b', title: 'Beta', path: '/ws/b', sessionIds: [] },
+      { id: 'ws-a', title: 'Alpha', mainDirectory: '', sessionIds: ['sa'] },
+      { id: 'ws-b', title: 'Beta', mainDirectory: '', sessionIds: [] },
     ],
     enabledWorkspaceIds: ['ws-a', 'ws-b'],
     agents: [agentA],
@@ -2093,66 +2116,66 @@ test('tool integer parameters reject out-of-range and non-integer values', async
   const crossTool = h.manager.registry.get(CROSS_WORKSPACE_TOOL_NAME, agentA)!
 
   await assert.rejects(
-    () => searchTool.execute({ query: 'hello', limit: 0 }, { agent: agentA }),
+    () => searchTool.execute({ query: 'hello', limit: 0 }, toolExec(agentA)),
     /limit must be an integer between 1 and 20/,
   )
   await assert.rejects(
-    () => searchTool.execute({ query: 'hello', limit: 21 }, { agent: agentA }),
+    () => searchTool.execute({ query: 'hello', limit: 21 }, toolExec(agentA)),
     /limit must be an integer between 1 and 20/,
   )
   await assert.rejects(
-    () => searchTool.execute({ query: 'hello', limit: 1.5 }, { agent: agentA }),
+    () => searchTool.execute({ query: 'hello', limit: 1.5 }, toolExec(agentA)),
     /limit must be an integer between 1 and 20/,
   )
   await assert.rejects(
     () =>
       searchTool.execute(
         { query: 'hello', matches_per_session: 0 },
-        { agent: agentA },
+        toolExec(agentA),
       ),
     /matches_per_session must be an integer between 1 and 10/,
   )
   await assert.rejects(
-    () => evTool.execute({ query: 'hello', limit: 0 }, { agent: agentA }),
+    () => evTool.execute({ query: 'hello', limit: 0 }, toolExec(agentA)),
     /limit must be an integer between 1 and 20/,
   )
   await assert.rejects(
-    () => evTool.execute({ query: 'hello', seq_from: -1 }, { agent: agentA }),
+    () => evTool.execute({ query: 'hello', seq_from: -1 }, toolExec(agentA)),
     /seq_from must be a non-negative integer/,
   )
   await assert.rejects(
-    () => evTool.execute({ query: 'hello', seq_to: -1 }, { agent: agentA }),
+    () => evTool.execute({ query: 'hello', seq_to: -1 }, toolExec(agentA)),
     /seq_to must be a non-negative integer/,
   )
   await assert.rejects(
-    () => evTool.execute({ query: 'hello', seq_from: 1.5 }, { agent: agentA }),
+    () => evTool.execute({ query: 'hello', seq_from: 1.5 }, toolExec(agentA)),
     /seq_from must be a non-negative integer/,
   )
   await assert.rejects(
-    () => traceTool.execute({ max_depth: 0 }, { agent: agentA }),
+    () => traceTool.execute({ max_depth: 0 }, toolExec(agentA)),
     /max_depth must be an integer between 1 and 5/,
   )
   await assert.rejects(
-    () => traceTool.execute({ max_depth: 6 }, { agent: agentA }),
+    () => traceTool.execute({ max_depth: 6 }, toolExec(agentA)),
     /max_depth must be an integer between 1 and 5/,
   )
   await assert.rejects(
-    () => readTool.execute({ seq: 1, before: -1 }, { agent: agentA }),
+    () => readTool.execute({ seq: 1, before: -1 }, toolExec(agentA)),
     /before must be an integer between 0 and 20/,
   )
   await assert.rejects(
-    () => readTool.execute({ seq: 1, after: 21 }, { agent: agentA }),
+    () => readTool.execute({ seq: 1, after: 21 }, toolExec(agentA)),
     /after must be an integer between 0 and 20/,
   )
   await assert.rejects(
-    () => crossTool.execute({ query: 'hello', limit: 0 }, { agent: agentA }),
+    () => crossTool.execute({ query: 'hello', limit: 0 }, toolExec(agentA)),
     /limit must be an integer between 1 and 20/,
   )
   await assert.rejects(
     () =>
       crossTool.execute(
         { query: 'hello', matches_per_session: 0 },
-        { agent: agentA },
+        toolExec(agentA),
       ),
     /matches_per_session must be an integer between 1 and 10/,
   )

@@ -10,7 +10,7 @@
 import { rm, stat as fsStat } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, SessionId } from '@deepseek-ai/dsh-session'
 import type {
   SessionHandle,
   SessionPersistenceSnapshot,
@@ -79,29 +79,6 @@ export interface RollbackServiceOptions {
   onSessionsDeleted?: (sessionIds: readonly string[]) => Promise<void> | void
 }
 
-type OptionalServiceName = 'workspaceRegistry' | 'schedule' | 'storageDomain'
-
-function optionalService<K extends OptionalServiceName>(
-  ctx: Context,
-  name: K,
-): Context[K] | undefined {
-  const getter = (ctx as { get?: (name: string) => unknown }).get
-  if (typeof getter === 'function') {
-    try {
-      const value = getter.call(ctx, name)
-      if (value !== undefined) return value as Context[K]
-    } catch {
-      // Optional host service lookup; fall through to direct property access.
-    }
-  }
-  try {
-    return (ctx as unknown as Record<string, unknown>)[name] as
-      Context[K] | undefined
-  } catch {
-    return undefined
-  }
-}
-
 function abortError(signal: AbortSignal): Error {
   const reason: unknown = signal.reason
   if (reason instanceof Error) return reason
@@ -117,10 +94,9 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 function safeWorkspaceList(
   registry: WorkspaceRegistry | undefined,
 ): Workspace[] {
-  if (registry === undefined || typeof registry.list !== 'function') return []
+  if (registry === undefined) return []
   try {
-    const list = registry.list()
-    return Array.isArray(list) ? list : []
+    return [...registry.list()]
   } catch {
     // Registry listing is optional; treat failures as no workspaces.
     return []
@@ -131,28 +107,12 @@ async function fetchAllScheduleTasks(
   schedule: Context['schedule'],
   signal: AbortSignal | undefined,
 ): Promise<ScheduleCatalogEntry[]> {
-  if (typeof schedule.catalog === 'function') {
-    try {
-      return await schedule.catalog()
-    } catch {
-      if (signal?.aborted === true) throw abortError(signal)
-    }
+  try {
+    return await schedule.catalog()
+  } catch (error) {
+    if (signal?.aborted === true) throw abortError(signal)
+    throw error
   }
-  if (typeof schedule.list !== 'function') return []
-  const all: ScheduleCatalogEntry[] = []
-  let offset = 0
-  const limit = 500
-  while (true) {
-    throwIfAborted(signal)
-    const page = await schedule.list({ limit, offset })
-    const items = page.items ?? []
-    all.push(...items)
-    offset += items.length
-    if (items.length === 0) break
-    if (offset >= page.total) break
-    if (page.shown < limit) break
-  }
-  return all
 }
 
 function normalizeSessionId(sessionId: unknown): string {
@@ -514,7 +474,7 @@ export class RollbackService {
           const deletedSubagentSet = new Set(internal.deletedSubagentIds)
           const deletedSubagentIds: string[] = []
           const deletedSideSessionIds: string[] = []
-          const registry = optionalService(this.ctx, 'workspaceRegistry')
+          const registry = this.ctx.get('workspaceRegistry')
           const workspaces = safeWorkspaceList(registry)
           let deletedCount = 0
           for (const childId of orderedDeletedIds) {
@@ -649,18 +609,12 @@ export class RollbackService {
   private installPreStepGuard(
     guardedIds: ReadonlySet<string>,
   ): (() => void) | undefined {
-    const on = (this.ctx as { on?: Context['on'] }).on
-    if (typeof on !== 'function') return undefined
     try {
-      const dispose = on.call(
-        this.ctx,
-        'agent/pre-step',
-        (payload: { agent: { id: unknown } }, next: () => Promise<unknown>) =>
-          guardedIds.has(String(payload.agent.id))
-            ? Promise.resolve({ kind: 'reject' as const })
-            : next(),
+      return this.ctx.on('agent/pre-step', (payload, next) =>
+        guardedIds.has(String(payload.agent.id))
+          ? Promise.resolve({ kind: 'reject' as const })
+          : next(),
       )
-      return typeof dispose === 'function' ? dispose : undefined
     } catch {
       // Host does not expose the pre-step hook; proceed without fencing.
       return undefined
@@ -701,7 +655,7 @@ export class RollbackService {
       )
     }
 
-    const registry = optionalService(this.ctx, 'workspaceRegistry')
+    const registry = this.ctx.get('workspaceRegistry')
     const archivedIds = new Set<string>(
       (registry?.archivedSessionIds ?? []).map((id) => String(id)),
     )
@@ -913,10 +867,7 @@ export class RollbackService {
     inheritedEventCountHint: number | undefined
   }> {
     const liveSession = this.ctx.sessions.get(SessionId(sessionId))
-    if (
-      liveSession !== undefined &&
-      typeof (liveSession as { readEvents?: unknown }).readEvents === 'function'
-    ) {
+    if (liveSession !== undefined) {
       const events = await liveSession.readEvents()
       return {
         rawHeader: liveSession.header as unknown as RawSessionHeader,
@@ -962,7 +913,7 @@ export class RollbackService {
     sessionId: string,
     signal: AbortSignal | undefined,
   ): Promise<RollbackScheduleNotice[]> {
-    const schedule = optionalService(this.ctx, 'schedule')
+    const schedule = this.ctx.get('schedule')
     if (schedule === undefined) return []
     let tasks: ScheduleCatalogEntry[]
     try {
@@ -1006,19 +957,14 @@ export class RollbackService {
     header: RawSessionHeader,
     warnings: string[],
   ): Promise<void> {
-    const storageDomain = optionalService(this.ctx, 'storageDomain')
-    if (
-      storageDomain === undefined ||
-      typeof storageDomain.get !== 'function'
-    ) {
+    const storageDomain = this.ctx.get('storageDomain')
+    if (storageDomain === undefined) {
       return
     }
     try {
       const domain = storageDomain.get('session_projcache')
-      const table = domain?.table('sessions') as
-        | { put?: (key: string, value: unknown) => Promise<void> | void }
-        | undefined
-      if (table === undefined || typeof table.put !== 'function') {
+      const table = domain?.table('sessions')
+      if (table === undefined) {
         warnings.push(
           `Failed to refresh blank checkpoint for session "${sessionId}": session_projcache.sessions.put is unavailable`,
         )
@@ -1032,7 +978,7 @@ export class RollbackService {
           : 0
       await table.put(sessionId, {
         identity: {
-          formatVersion: 4,
+          formatVersion: SESSION_FORMAT_VERSION,
           createdAt,
           ...(typeof header.cwd === 'string' ? { cwd: header.cwd } : {}),
           isSeeded: false,
@@ -1114,9 +1060,7 @@ export class RollbackService {
 
     for (const workspace of workspaces) {
       try {
-        if (typeof workspace.detachSession === 'function') {
-          await workspace.detachSession(SessionId(childId))
-        }
+        await workspace.detachSession(SessionId(childId))
       } catch (error) {
         warnings.push(
           `Failed to detach subsession "${childId}" from workspace: ${errorMessage(error)}`,
@@ -1140,11 +1084,8 @@ export class RollbackService {
     targets: ReadonlyArray<readonly [string, string]>,
     warnings: string[],
   ): Promise<void> {
-    const storageDomain = optionalService(this.ctx, 'storageDomain')
-    if (
-      storageDomain === undefined ||
-      typeof storageDomain.get !== 'function'
-    ) {
+    const storageDomain = this.ctx.get('storageDomain')
+    if (storageDomain === undefined) {
       return
     }
     for (const [domainName, tableName] of targets) {

@@ -1,10 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { RollbackDialogStore } from './rollback-store.ts'
-import {
-  toTranslator,
-  type SessionManagerTranslate,
-  type Translator,
-} from '../locale/index.ts'
+import { toTranslator, type SessionManagerTranslate } from '../locale/index.ts'
 import {
   PortalProvider,
   type DocumentPortalFactory,
@@ -15,9 +11,9 @@ export interface RollbackOverlayProps {
   /** Plugin-scoped dialog store opened by user-message rollback buttons. */
   rollbackStore: RollbackDialogStore
   /** Namespace-bound translate seat injected by the `shell.overlay` slot. */
-  t?: SessionManagerTranslate | Translator
+  t: SessionManagerTranslate
   /** Host document portal factory injected by the slot renderer. */
-  useDocumentPortal?: DocumentPortalFactory
+  useDocumentPortal: DocumentPortalFactory
 }
 
 /**
@@ -42,10 +38,7 @@ export function RollbackOverlay({
   )
   const state = useSyncExternalStore(subscribe, getSnapshot)
   if (state === null) return null
-  const translate: Translator =
-    t === undefined
-      ? toTranslator(undefined)
-      : (key, params) => t(key as never, params)
+  const translate = toTranslator(t)
   return (
     <PortalProvider useDocumentPortal={useDocumentPortal}>
       <RollbackConfirmModal
@@ -54,7 +47,6 @@ export function RollbackOverlay({
         cutSeq={state.cutSeq}
         messageId={state.messageId}
         t={translate}
-        useDocumentPortal={useDocumentPortal}
         onClose={() => {
           rollbackStore.close()
         }}

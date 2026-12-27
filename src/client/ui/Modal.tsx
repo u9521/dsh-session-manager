@@ -8,10 +8,7 @@ import {
 } from 'react'
 import { IconButton } from './IconButton.tsx'
 import { IconClose } from './Icons.tsx'
-import {
-  useDocumentPortalComponent,
-  type DocumentPortalFactory,
-} from './PortalContext.tsx'
+import { useDocumentPortalComponent } from './PortalContext.tsx'
 import { Z_INDEX } from './z-index.ts'
 
 export type ModalVariant = 'dialog' | 'lightbox'
@@ -32,21 +29,18 @@ export interface ModalProps {
   dismissible?: boolean
   /** Element focused on open; falls back to the first focusable child. */
   initialFocusRef?: RefObject<HTMLElement | null>
-  /** Host portal factory; overrides the one provided by PortalProvider. */
-  useDocumentPortal?: DocumentPortalFactory
   className?: string
-  /** Native capture-phase keydown hook forwarded to the portal or document. */
+  /** Native capture-phase keydown hook forwarded to the host portal. */
   onKeyDownCapture?: (event: KeyboardEvent) => void
 }
 
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
-// The same native keydown can be observed twice: once by the portal's
-// document-level listener and again by the content's React handler (or the
-// document listener used when no portal exists). Marking the event keeps the
-// focus trap and Escape handling to exactly one run per keystroke without
-// retaining events in memory.
+// The same native keydown can be observed twice: once by the host portal's
+// document-level listener and again by the content's React handler. Marking
+// the event keeps the focus trap and Escape handling to exactly one run per
+// keystroke without retaining events in memory.
 const handledKeyEvents = new WeakSet<KeyboardEvent>()
 
 function getFocusableElements(root: HTMLElement): HTMLElement[] {
@@ -77,7 +71,6 @@ export function Modal({
   variant = 'dialog',
   dismissible = true,
   initialFocusRef,
-  useDocumentPortal,
   className,
   onKeyDownCapture,
 }: ModalProps) {
@@ -92,9 +85,7 @@ export function Modal({
   const openRef = useRef(open)
   openRef.current = open
 
-  const contextPortal = useDocumentPortalComponent()
-  const localPortal = useDocumentPortal ? useDocumentPortal() : null
-  const Portal = localPortal ?? contextPortal
+  const Portal = useDocumentPortalComponent()
 
   const handleDocumentKeyDown = useRef((event: KeyboardEvent): void => {
     if (!openRef.current || handledKeyEvents.has(event)) return
@@ -196,23 +187,6 @@ export function Modal({
     }
   }, [])
 
-  useEffect(() => {
-    if (!open || Portal !== null) return
-    // Non-portal fallback: listen on the document directly. The portal path
-    // forwards the same handler through DocumentPortalProps, so only one of
-    // the two paths is ever active.
-    document.addEventListener('keydown', handleDocumentKeyDown)
-    if (onKeyDownCapture !== undefined) {
-      document.addEventListener('keydown', onKeyDownCapture, true)
-    }
-    return () => {
-      document.removeEventListener('keydown', handleDocumentKeyDown)
-      if (onKeyDownCapture !== undefined) {
-        document.removeEventListener('keydown', onKeyDownCapture, true)
-      }
-    }
-  }, [open, Portal, handleDocumentKeyDown, onKeyDownCapture])
-
   if (!open) return null
 
   const dialogClasses = [
@@ -282,21 +256,14 @@ export function Modal({
     </div>
   )
 
-  if (Portal !== null) {
-    return (
-      <Portal
-        onKeyDown={handleDocumentKeyDown}
-        onKeyDownCapture={onKeyDownCapture}
-      >
-        {content}
-      </Portal>
-    )
-  }
-
-  // Without a portal the modal renders in place, so key events also arrive
-  // through React bubbling; handledKeyEvents dedupes them with the document
-  // listener installed above.
-  return content
+  return (
+    <Portal
+      onKeyDown={handleDocumentKeyDown}
+      onKeyDownCapture={onKeyDownCapture}
+    >
+      {content}
+    </Portal>
+  )
 }
 
 export const modalStyles = `

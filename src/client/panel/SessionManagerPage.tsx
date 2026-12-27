@@ -43,10 +43,7 @@ import { OldGenerationsSection } from './OldGenerationsSection.tsx'
 import { SearchSection } from './SearchSection.tsx'
 import { UpgradeSection, type UpgradeSummary } from './UpgradeSection.tsx'
 import type { NavigationStore, SessionManagerTab } from './navigation-store.ts'
-import type {
-  createSessionManagerUiStore,
-  SessionManagerUiState,
-} from './ui-store.ts'
+import type { createSessionManagerUiStore } from './ui-store.ts'
 
 type UiStoreHandle = ReturnType<typeof createSessionManagerUiStore>
 
@@ -160,33 +157,27 @@ function taskHeadlineOf(
   return progress === '' ? title : `${title} (${progress})`
 }
 
-export interface SessionManagerPageProps extends Partial<
-  PropsStore<UiStoreHandle>
-> {
+export interface SessionManagerPageProps extends PropsStore<UiStoreHandle> {
   /** Namespace-bound translate seat injected by the host slot. */
-  t?: SessionManagerTranslate
+  t: SessionManagerTranslate
   /** Host document portal factory injected by the slot renderer. */
-  useDocumentPortal?: DocumentPortalFactory
-  /** Best-effort host session list refresh injected by the client entry. */
-  refreshHostSessions?: () => Promise<void>
+  useDocumentPortal: DocumentPortalFactory
+  /** Host session list refresh injected by the client entry. */
+  refreshHostSessions: () => Promise<void>
   /** Navigation store shared with the workspace context-menu entry. */
-  navigationStore?: NavigationStore
-  /** Best-effort opener for a session hit in the host UI. */
-  openHostSession?: (sessionId: string) => void
-  /** Best-effort host toast notifier injected by the client entry. */
-  notify?: (text: string, success?: boolean) => void
+  navigationStore: NavigationStore
+  /** Opener for a session hit in the host UI. */
+  openHostSession: (sessionId: string) => void
+  /** Host toast notifier injected by the client entry. */
+  notify: (text: string, success?: boolean) => void
   /** Embedded inside the Plugin Manager detail page (hides duplicate heading). */
   embedded?: boolean
 }
 
-interface SessionManagerPageViewProps {
-  t?: SessionManagerTranslate
-  useDocumentPortal?: DocumentPortalFactory
-  refreshHostSessions?: () => Promise<void>
-  navigationStore?: NavigationStore
-  openHostSession?: (sessionId: string) => void
-  notify?: (text: string, success?: boolean) => void
-  embedded?: boolean
+interface SessionManagerPageViewProps extends Omit<
+  SessionManagerPageProps,
+  'useStore' | 'actions'
+> {
   activeTab: SessionManagerTab
   focusedWorkspaceId: string | null
   setTab: (tab: SessionManagerTab) => void
@@ -540,15 +531,8 @@ function SessionManagerPageView({
   }, [setFocusedWorkspace])
 
   const navigation = useSyncExternalStore(
-    useCallback(
-      (listener: () => void) =>
-        navigationStore?.subscribe(listener) ?? (() => {}),
-      [navigationStore],
-    ),
-    useCallback(
-      () => navigationStore?.getSnapshot() ?? null,
-      [navigationStore],
-    ),
+    navigationStore.subscribe,
+    navigationStore.getSnapshot,
   )
 
   useEffect(() => {
@@ -556,7 +540,7 @@ function SessionManagerPageView({
     setTab(navigation.tab)
     setFocusedWorkspace(navigation.workspaceId ?? null)
     // Clear after consuming so the same context-menu request is applied once.
-    navigationStore?.clear()
+    navigationStore.clear()
   }, [navigation, navigationStore, setTab, setFocusedWorkspace])
 
   const safeActiveTab: SessionManagerTab = TAB_KEYS.includes(activeTab)
@@ -1041,12 +1025,15 @@ function SessionManagerPageView({
   )
 }
 
-/** Adapter that reads tab state from the host-injected store. */
-function StoreBackedSessionManagerPage({
+/**
+ * Unified Session Manager page rendered inside the `plugins.bundle.config` slot.
+ * Reads tab state from the slot-bound store (`dsh.session-manager.tab.v1`).
+ */
+export function SessionManagerPage({
   useStore,
   actions,
   ...rest
-}: SessionManagerPageProps & PropsStore<UiStoreHandle>) {
+}: SessionManagerPageProps) {
   const activeTab = useStore((state) => state.tab)
   const focusedWorkspaceId = useStore((state) => state.focusedWorkspaceId)
   return (
@@ -1058,46 +1045,4 @@ function StoreBackedSessionManagerPage({
       setFocusedWorkspace={actions.setFocusedWorkspace}
     />
   )
-}
-
-/** Standalone fallback used when no host store is injected (tests, previews). */
-function LocalBackedSessionManagerPage(props: SessionManagerPageProps) {
-  const [state, setState] = useState<SessionManagerUiState>({
-    tab: 'upgrade',
-    focusedWorkspaceId: null,
-  })
-  const setTab = useCallback((tab: SessionManagerTab) => {
-    setState((prev) => ({ ...prev, tab }))
-  }, [])
-  const setFocusedWorkspace = useCallback((workspaceId: string | null) => {
-    setState((prev) => ({ ...prev, focusedWorkspaceId: workspaceId }))
-  }, [])
-  return (
-    <SessionManagerPageView
-      {...props}
-      activeTab={state.tab}
-      focusedWorkspaceId={state.focusedWorkspaceId}
-      setTab={setTab}
-      setFocusedWorkspace={setFocusedWorkspace}
-    />
-  )
-}
-
-/**
- * Unified Session Manager page rendered inside the `plugins.bundle.config` slot.
- *
- * Uses the slot-bound store (`dsh.session-manager.tab.v1`) when provided by
- * the host renderer and falls back to local component state in standalone tests.
- */
-export function SessionManagerPage(props: SessionManagerPageProps) {
-  if (props.useStore !== undefined && props.actions !== undefined) {
-    return (
-      <StoreBackedSessionManagerPage
-        {...props}
-        useStore={props.useStore}
-        actions={props.actions}
-      />
-    )
-  }
-  return <LocalBackedSessionManagerPage {...props} />
 }

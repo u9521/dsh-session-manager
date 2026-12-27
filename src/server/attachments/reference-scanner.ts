@@ -73,29 +73,6 @@ function isSessionLogFilename(name: string): boolean {
   return SESSION_LOG_FILENAME.test(name)
 }
 
-type OptionalServiceName = 'sessions' | 'storageDomain'
-
-function optionalService<K extends OptionalServiceName>(
-  ctx: Context,
-  name: K,
-): Context[K] | undefined {
-  const getter = (ctx as { get?: (name: string) => unknown }).get
-  if (typeof getter === 'function') {
-    try {
-      const value = getter.call(ctx, name)
-      if (value !== undefined) return value as Context[K]
-    } catch {
-      // Optional host service lookup; fall through to direct property access.
-    }
-  }
-  try {
-    return (ctx as unknown as Record<string, unknown>)[name] as
-      Context[K] | undefined
-  } catch {
-    return undefined
-  }
-}
-
 interface CollectState {
   seen: WeakSet<object>
 }
@@ -318,13 +295,11 @@ export class AttachmentReferenceScanner {
     scannedSessionKeys: Set<string>,
     signal?: AbortSignal,
   ): Promise<void> {
-    const sessions = optionalService(ctx, 'sessions')
-    const listFn = (sessions as { list?: unknown } | undefined)?.list
+    const sessions = ctx.get('sessions')
     let liveSessions: Session[] = []
-    if (typeof listFn === 'function') {
+    if (sessions !== undefined) {
       try {
-        const listed = (listFn as () => unknown).call(sessions)
-        if (Array.isArray(listed)) liveSessions = listed as Session[]
+        liveSessions = sessions.list()
       } catch (error) {
         if (signal?.aborted === true) throw abortError(signal)
         unreadableSessions.push({
@@ -337,14 +312,10 @@ export class AttachmentReferenceScanner {
     }
     for (const session of liveSessions) {
       throwIfAborted(signal)
-      const id = String((session as { id?: unknown }).id ?? '')
+      const id = String(session.id)
       scannedSessionKeys.add(id)
-      const readEvents = (session as { readEvents?: unknown }).readEvents
-      if (typeof readEvents !== 'function') continue
       try {
-        const events = await (readEvents as () => Promise<unknown>).call(
-          session,
-        )
+        const events = await session.readEvents()
         collectAttachmentIdsFromValue(events, referencedIds)
       } catch (error) {
         if (signal?.aborted === true) throw abortError(signal)
@@ -515,36 +486,13 @@ export class AttachmentReferenceScanner {
     referencedIds: Set<string>,
     signal?: AbortSignal,
   ): void {
-    const storageDomain = optionalService(ctx, 'storageDomain')
+    const storageDomain = ctx.get('storageDomain')
     if (storageDomain === undefined) return
     try {
-      const getDomain = (storageDomain as { get?: unknown }).get
-      if (typeof getDomain !== 'function') return
-      const domain = (getDomain as (name: string) => unknown).call(
-        storageDomain,
-        'session_projcache',
-      )
-      if (typeof domain !== 'object' || domain === null) return
-      const tableFn = (domain as { table?: unknown }).table
-      if (typeof tableFn !== 'function') return
-      const table = (tableFn as (name: string) => unknown).call(
-        domain,
-        'sessions',
-      )
-      if (typeof table !== 'object' || table === null) return
-      const entriesFn = (table as { entries?: unknown }).entries
-      if (typeof entriesFn !== 'function') return
-      const iterator = (entriesFn as () => unknown).call(table)
-      if (
-        typeof iterator !== 'object' ||
-        iterator === null ||
-        typeof (iterator as { [Symbol.iterator]?: unknown })[
-          Symbol.iterator
-        ] !== 'function'
-      ) {
-        return
-      }
-      for (const pair of iterator as Iterable<unknown>) {
+      const domain = storageDomain.get('session_projcache')
+      if (domain === undefined) return
+      const table = domain.table('sessions')
+      for (const pair of table.entries()) {
         throwIfAborted(signal)
         if (!Array.isArray(pair)) continue
         const value: unknown = pair[1]

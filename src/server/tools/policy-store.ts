@@ -286,10 +286,7 @@ export class SearchToolPolicyStore {
       }
       this.domain = undefined
     }
-    if (
-      storageDomain === undefined ||
-      typeof storageDomain.open !== 'function'
-    ) {
+    if (storageDomain === undefined) {
       return
     }
     try {

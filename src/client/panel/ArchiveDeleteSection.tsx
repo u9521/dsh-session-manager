@@ -12,7 +12,7 @@ import {
 } from '../api.ts'
 import { errorMessage } from '../errors.ts'
 import { formatBytes, formatTimestamp, shortId } from '../format.ts'
-import { toTranslator, type Translator } from '../locale/index.ts'
+import type { Translator } from '../locale/index.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { Banner } from '../ui/Banner.tsx'
 import { BatchBar } from '../ui/BatchBar.tsx'
@@ -59,14 +59,14 @@ export interface ArchiveSummary {
 }
 
 export interface ArchiveDeleteSectionProps {
-  /** Namespace-bound translator; English is used when omitted. */
-  t?: Translator
+  /** Namespace-bound translator. */
+  t: Translator
   /** Increment to trigger a rescan from the parent page. */
   refreshToken?: number
   /** True when the host backend cannot serve archive deletion writes. */
   writeDisabled?: boolean
   /** Best-effort host session list refresh after a successful deletion. */
-  refreshHostSessions?: () => Promise<void>
+  refreshHostSessions: () => Promise<void>
   /** Host notification helper for completed deletions. */
   notify?: (text: string, success?: boolean) => void
   /** Summary callback for the page header global summary bar. */
@@ -103,7 +103,7 @@ export function ArchiveDeleteSection({
   onSummaryChange,
   onTasksActivity,
 }: ArchiveDeleteSectionProps) {
-  const translate = t ?? toTranslator(undefined)
+  const translate = t
   const headingId = useId()
   const [scan, setScan] = useState<ArchivedSessionsListResult | null>(null)
   const [loading, setLoading] = useState(true)
@@ -364,7 +364,7 @@ export function ArchiveDeleteSection({
       onTasksActivityRef.current?.()
       void load()
       if (next.unarchivedSessionIds.length > 0) {
-        void refreshHostSessions?.()
+        void refreshHostSessions()
       }
     } catch (error) {
       if (!mountedRef.current) return
@@ -415,7 +415,7 @@ export function ArchiveDeleteSection({
       setResult(next)
     }
     void load()
-    void refreshHostSessions?.()
+    void refreshHostSessions()
   }
 
   const domainEntries = Object.entries(result?.cleanedDomains ?? {})

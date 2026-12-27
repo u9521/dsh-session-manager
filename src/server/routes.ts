@@ -110,7 +110,7 @@ export interface WorkspaceSearchController {
   cancelWorkspace(workspaceId: string): Promise<WorkspaceIndexSummary>
   cancelTask(taskId: string): Promise<IndexTaskSnapshot>
   compactIndex(request?: CompactSearchIndexRequest): Promise<IndexTaskSnapshot>
-  retryWorker?(): Promise<IndexWorkerStatus>
+  retryWorker(): Promise<IndexWorkerStatus>
   searchSessionsAdvanced(
     request: AdvancedSearchSessionsRequest,
     exec?: { signal?: AbortSignal },
@@ -119,7 +119,7 @@ export interface WorkspaceSearchController {
     request: AdvancedSearchEventsRequest,
     exec?: { signal?: AbortSignal },
   ): Promise<AdvancedSearchEventsResult>
-  searchSessionEventsForTool?(
+  searchSessionEventsForTool(
     request: AdvancedSearchEventsRequest,
     options?: {
       skipWorkspaceEnabledCheck?: boolean
@@ -127,11 +127,11 @@ export interface WorkspaceSearchController {
       signal?: AbortSignal
     },
   ): Promise<AdvancedSearchEventsResult>
-  getEnabledWorkspaceIds?(): string[]
-  onIndexStateChanged?(listener: () => void): () => void
+  getEnabledWorkspaceIds(): string[]
+  onIndexStateChanged(listener: () => void): () => void
   removeSessions(sessionIds: readonly string[]): Promise<void> | void
-  refreshSessions?(sessionIds: readonly string[]): Promise<void> | void
-  reindexSession?(
+  refreshSessions(sessionIds: readonly string[]): Promise<void> | void
+  reindexSession(
     sessionId: string,
     options?: {
       priority?: 'high' | 'normal'
@@ -145,22 +145,7 @@ export interface WorkspaceSearchController {
 export function getWorkspaceSearchController(
   ctx: Context,
 ): WorkspaceSearchController | undefined {
-  let candidate: unknown
-  const getter = (ctx as { get?: (name: string) => unknown }).get
-  if (typeof getter === 'function') {
-    try {
-      candidate = getter.call(ctx, 'sessionQuery')
-    } catch {
-      // Optional service lookup may throw on minimal or partially initialized contexts.
-    }
-  }
-  if (candidate === undefined) {
-    try {
-      candidate = (ctx as unknown as Record<string, unknown>).sessionQuery
-    } catch {
-      // Property access may throw when a proxy guards missing Cordis services.
-    }
-  }
+  const candidate: unknown = ctx.get('sessionQuery')
   if (
     typeof candidate === 'object' &&
     candidate !== null &&
@@ -641,30 +626,11 @@ function parseRewindDecisionsField(
 }
 
 function getConnection(ctx: Context): HostConnectionHandle | undefined {
-  const getter = (ctx as { get?: (name: string) => unknown }).get
-  if (typeof getter === 'function') {
-    try {
-      const value = getter.call(ctx, 'connection')
-      if (value !== undefined) return value as HostConnectionHandle
-    } catch {
-      // Fall back to direct property access if ctx.get rejects missing services.
-    }
-  }
-  try {
-    return (ctx as unknown as { connection?: HostConnectionHandle }).connection
-  } catch {
-    return undefined
-  }
+  return ctx.connection
 }
 
 function warn(ctx: Context, message: string): void {
-  try {
-    const logger = (ctx as { logger?: { warn?: (message: string) => void } })
-      .logger
-    logger?.warn?.(message)
-  } catch {
-    // Logging must never interrupt route registration or cleanup.
-  }
+  ctx.logger.warn(message)
 }
 
 async function buildStatus(
@@ -1162,24 +1128,7 @@ export function registerRoutes(
     defineRoute('getSearchIndexStatus', async (request) => {
       const controller = getWorkspaceSearchController(ctx)
       if (controller === undefined) {
-        const hasOtherProvider = (() => {
-          const getter = (ctx as { get?: (name: string) => unknown }).get
-          if (typeof getter === 'function') {
-            try {
-              if (getter.call(ctx, 'sessionQuery') !== undefined) return true
-            } catch {
-              // Ignore lookup errors while distinguishing unmounted vs foreign providers.
-            }
-          }
-          try {
-            return (
-              (ctx as unknown as Record<string, unknown>).sessionQuery !==
-              undefined
-            )
-          } catch {
-            return false
-          }
-        })()
+        const hasOtherProvider = ctx.get('sessionQuery') !== undefined
         const response: GetSearchIndexStatusResponse = {
           ok: true,
           data: {

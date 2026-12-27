@@ -22,7 +22,10 @@ import type {} from '@deepseek-ai/dsh-session-title'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type { Workspace, WorkspaceRegistry } from '@deepseek-ai/dsh-workspace'
 import type {} from '@deepseek-ai/dsh-schedule'
-import type { ScheduleCatalogEntry } from '@deepseek-ai/dsh-schedule'
+import type {
+  ScheduleCatalogEntry,
+  ScheduleEditResult,
+} from '@deepseek-ai/dsh-schedule'
 import type {} from '@deepseek-ai/dsh-storage-domain'
 import type {
   ArchivedSessionItem,
@@ -104,29 +107,6 @@ interface InspectInternal {
   snapshotById: Map<string, SessionPersistenceSnapshot>
   sizeById: Map<string, number>
   titleFor: (id: string) => string | null
-}
-
-type OptionalServiceName = 'workspaceRegistry' | 'schedule' | 'storageDomain'
-
-function optionalService<K extends OptionalServiceName>(
-  ctx: Context,
-  name: K,
-): Context[K] | undefined {
-  const getter = (ctx as { get?: (name: string) => unknown }).get
-  if (typeof getter === 'function') {
-    try {
-      const value = getter.call(ctx, name)
-      if (value !== undefined) return value as Context[K]
-    } catch {
-      // Optional host service lookup; fall through to direct property access.
-    }
-  }
-  try {
-    return (ctx as unknown as Record<string, unknown>)[name] as
-      Context[K] | undefined
-  } catch {
-    return undefined
-  }
 }
 
 function isErrnoCode(error: unknown, code: string): boolean {
@@ -259,10 +239,9 @@ function compareArchivedItems(
 function safeWorkspaceList(
   registry: WorkspaceRegistry | undefined,
 ): Workspace[] {
-  if (registry === undefined || typeof registry.list !== 'function') return []
+  if (registry === undefined) return []
   try {
-    const list = registry.list()
-    return Array.isArray(list) ? list : []
+    return [...registry.list()]
   } catch {
     // Registry listing is optional; treat failures as no workspaces.
     return []
@@ -278,7 +257,7 @@ function buildWorkspaceMap(
       workspaceId: String(workspace.id),
       workspaceTitle: workspace.title,
     }
-    for (const sessionId of workspace.sessionIds ?? []) {
+    for (const sessionId of workspace.sessionIds) {
       const id = String(sessionId)
       if (!map.has(id)) map.set(id, ref)
     }
@@ -288,52 +267,21 @@ function buildWorkspaceMap(
 
 function workspaceFor(
   map: ReadonlyMap<string, WorkspaceRef>,
-  workspaces: readonly Workspace[],
   sessionId: string,
-  cwd: string | null,
 ): WorkspaceRef {
-  const direct = map.get(sessionId)
-  if (direct !== undefined) return direct
-  if (cwd !== null) {
-    for (const workspace of workspaces) {
-      if (workspace.path === cwd) {
-        return {
-          workspaceId: String(workspace.id),
-          workspaceTitle: workspace.title,
-        }
-      }
-    }
-  }
-  return { workspaceId: null, workspaceTitle: null }
+  return map.get(sessionId) ?? { workspaceId: null, workspaceTitle: null }
 }
 
 async function fetchAllScheduleTasks(
   schedule: Context['schedule'],
   signal: AbortSignal | undefined,
 ): Promise<ScheduleCatalogEntry[]> {
-  if (typeof schedule.catalog === 'function') {
-    try {
-      return await schedule.catalog()
-    } catch {
-      if (signal?.aborted === true) throw abortError(signal)
-      // Fall through to the paginated list when catalog is unavailable.
-    }
+  try {
+    return await schedule.catalog()
+  } catch {
+    if (signal?.aborted === true) throw abortError(signal)
+    return []
   }
-  if (typeof schedule.list !== 'function') return []
-  const all: ScheduleCatalogEntry[] = []
-  let offset = 0
-  const limit = 500
-  while (true) {
-    throwIfAborted(signal)
-    const page = await schedule.list({ limit, offset })
-    const items = page.items ?? []
-    all.push(...items)
-    offset += items.length
-    if (items.length === 0) break
-    if (offset >= page.total) break
-    if (page.shown < limit) break
-  }
-  return all
 }
 
 /**
@@ -380,7 +328,7 @@ export class ArchiveDeleteService {
       }
     }
 
-    const registry = optionalService(this.ctx, 'workspaceRegistry')
+    const registry = this.ctx.get('workspaceRegistry')
     const archivedIds: string[] = []
     const archivedSeen = new Set<string>()
     for (const id of registry?.archivedSessionIds ?? []) {
@@ -424,7 +372,7 @@ export class ArchiveDeleteService {
         throwIfAborted(signal)
         const snapshot = snapshotById.get(id)
         if (snapshot === undefined) {
-          const ref = workspaceFor(workspaceMap, workspaces, id, null)
+          const ref = workspaceFor(workspaceMap, id)
           return {
             sessionId: id,
             title: null,
@@ -455,12 +403,7 @@ export class ArchiveDeleteService {
           }
         }
         const header = snapshot.header
-        const ref = workspaceFor(
-          workspaceMap,
-          workspaces,
-          id,
-          header.cwd ?? null,
-        )
+        const ref = workspaceFor(workspaceMap, id)
         return {
           sessionId: id,
           title: readSessionTitle(this.ctx, header),
@@ -522,11 +465,8 @@ export class ArchiveDeleteService {
   ): Promise<UnarchiveSessionsResult> {
     throwIfAborted(signal)
     const requestedIds = normalizeRequestedIds(request.sessionIds)
-    const registry = optionalService(this.ctx, 'workspaceRegistry')
-    if (
-      registry === undefined ||
-      typeof registry.unarchiveSession !== 'function'
-    ) {
+    const registry = this.ctx.get('workspaceRegistry')
+    if (registry === undefined) {
       throw new UnsupportedBackendError(
         'Workspace registry is unavailable or does not support unarchiving sessions.',
       )
@@ -681,7 +621,7 @@ export class ArchiveDeleteService {
           orderedIds,
         )
 
-        const registry = optionalService(this.ctx, 'workspaceRegistry')
+        const registry = this.ctx.get('workspaceRegistry')
         const workspaces = safeWorkspaceList(registry)
         const deletedSessions: DeletedSessionOutcome[] = []
         const errors: DeleteExecutionError[] = []
@@ -810,9 +750,7 @@ export class ArchiveDeleteService {
           // 2. Detach from every workspace (idempotent) now that the directory is gone.
           for (const workspace of workspaces) {
             try {
-              if (typeof workspace.detachSession === 'function') {
-                await workspace.detachSession(SessionId(id))
-              }
+              await workspace.detachSession(SessionId(id))
             } catch (error) {
               errors.push({
                 sessionId: id,
@@ -823,10 +761,7 @@ export class ArchiveDeleteService {
           }
 
           // 3. Drop the archive reference (idempotent).
-          if (
-            registry !== undefined &&
-            typeof registry.unarchiveSession === 'function'
-          ) {
+          if (registry !== undefined) {
             try {
               await registry.unarchiveSession(SessionId(id))
             } catch (error) {
@@ -858,8 +793,8 @@ export class ArchiveDeleteService {
         // Clean user-confirmed schedule tasks.
         const deletedScheduleIds: string[] = []
         if (confirmedScheduleIds.length > 0) {
-          const schedule = optionalService(this.ctx, 'schedule')
-          if (schedule === undefined || typeof schedule.edit !== 'function') {
+          const schedule = this.ctx.get('schedule')
+          if (schedule === undefined) {
             for (const scheduleId of confirmedScheduleIds) {
               errors.push({
                 scheduleId,
@@ -873,23 +808,15 @@ export class ArchiveDeleteService {
           } else {
             for (const scheduleId of confirmedScheduleIds) {
               try {
-                const outcome: unknown = await schedule.edit({
+                const outcome: ScheduleEditResult = await schedule.edit({
                   id: scheduleId as ScheduleId,
                   action: 'delete',
                 })
-                if (
-                  typeof outcome === 'object' &&
-                  outcome !== null &&
-                  (outcome as { deleted?: unknown }).deleted === true
-                ) {
+                if ('deleted' in outcome && outcome.deleted === true) {
                   deletedScheduleIds.push(scheduleId)
                 } else {
                   const code =
-                    typeof outcome === 'object' &&
-                    outcome !== null &&
-                    typeof (outcome as { code?: unknown }).code === 'string'
-                      ? (outcome as { code: string }).code
-                      : 'schedule_delete_failed'
+                    'code' in outcome ? outcome.code : 'schedule_delete_failed'
                   errors.push({
                     scheduleId,
                     code,
@@ -1003,7 +930,7 @@ export class ArchiveDeleteService {
       )
     }
     const requestedIds = normalizeRequestedIds(request.sessionIds)
-    const registry = optionalService(this.ctx, 'workspaceRegistry')
+    const registry = this.ctx.get('workspaceRegistry')
     const archivedIds = new Set<string>()
     for (const id of registry?.archivedSessionIds ?? []) {
       archivedIds.add(String(id))
@@ -1104,12 +1031,7 @@ export class ArchiveDeleteService {
     const targets: DeleteTargetItem[] = plan.targets.map((id) => {
       const snapshot = snapshotById.get(id)
       const node = nodesById.get(id)
-      const ref = workspaceFor(
-        workspaceMap,
-        workspaces,
-        id,
-        snapshot?.header.cwd ?? null,
-      )
+      const ref = workspaceFor(workspaceMap, id)
       const location = snapshot?.location
       return {
         sessionId: id,
@@ -1239,7 +1161,7 @@ export class ArchiveDeleteService {
     deletionSet: ReadonlySet<string>,
     signal?: AbortSignal,
   ): Promise<DeleteScheduleBlocker[]> {
-    const schedule = optionalService(this.ctx, 'schedule')
+    const schedule = this.ctx.get('schedule')
     if (schedule === undefined) return []
     const tasks = await fetchAllScheduleTasks(schedule, signal)
     const blockers: DeleteScheduleBlocker[] = []
@@ -1283,11 +1205,8 @@ export class ArchiveDeleteService {
     sessionId: string,
     cleanedDomains: Record<string, number>,
   ): Promise<void> {
-    const storageDomain = optionalService(this.ctx, 'storageDomain')
-    if (
-      storageDomain === undefined ||
-      typeof storageDomain.get !== 'function'
-    ) {
+    const storageDomain = this.ctx.get('storageDomain')
+    if (storageDomain === undefined) {
       return
     }
     const targets: ReadonlyArray<readonly [string, string]> = [

@@ -142,13 +142,19 @@ syntax, pagination, and model-side tool behavior.
 ### Client entry (`dsh-session-manager/client`)
 
 `src/client/index.ts` exports `name = 'session-manager-client'` and
-`inject = ['slots', 'locale']`. `apply(ctx)` installs every contribution through
-`ctx.effect` so plugin unload removes it:
+`inject = ['slots', 'locale']` (as a const tuple). `apply(ctx)` installs
+contributions through fiber-owned `ctx.effect`, `ctx.slots.inject`, and
+`ctx.inject` child scopes so plugin unload removes them (and host service
+changes re-activate dependent contributions cleanly):
 
 - the unified Session Manager configuration view into the
   `plugins.bundle.config` slot, keyed by `dsh-session-manager` (the package
   name);
 - the archive-delete and rollback confirmation hosts into `shell.overlay`;
+- the per-session search tool override into
+  `conversation.session.panel.section` (`scope: 'session'`);
+- the user-message rollback button into
+  `conversation.chat.user-actions` (`scope: 'session'`);
 - archived-session and workspace context-menu actions;
 - English and Chinese locale dictionaries;
 - scoped styles injected as a plugin effect.
@@ -157,10 +163,12 @@ The client registers no `main` slot and no `sidebar.panellist` entry, and
 there is no `SessionManagerIcon.tsx`: the plugin occupies no sidebar space and
 is opened from **Plugins → Installed → Session Manager**. Its workspace
 context-menu action requests the `search` tab for the chosen workspace and
-jumps to the plugin settings page through the optional service
-`ctx.get('pluginNavigation')?.openBundle('dsh-session-manager')`; the service is
-read optionally, so the plugin still loads when
-`@deepseek-ai/dsh-client-ui-plugin-manager` is absent.
+jumps to the plugin settings page through the typed `pluginNavigation` service
+(`pluginNavigation.openBundle('dsh-session-manager')`). Menu contributions are
+mounted in a standard `ctx.inject(['contextMenus', 'workspaces',
+'pluginNavigation', 'sessions'], ...)` scope, consistent with
+`@deepseek-ai/dsh-client-ui-plugin-manager` being listed in `dsh.client.inject`;
+the plugin's top-level fiber itself only requires `slots` and `locale`.
 
 The `plugins.bundle.config` contribution is wrapped by
 `SessionManagerBundleConfig`, which renders `SessionManagerPage` with
@@ -285,18 +293,17 @@ and `lib/query-worker.js`:
 ### Packaging and runtime constraints
 
 `package.json` publishes `lib`, `locale`, `icon.svg`, `cordis.patch.yml`,
-`docs/DETAIL.md`, `docs/DETAIL.zh.md`, README files, and `LICENSE`. The
-pre-built `dist` branch ships the same short detail documents under `docs/`
-and includes `docs` in its generated package's `files` (`lib`, `locale`,
-`icon.svg`, `cordis.patch.yml`, `docs`, `README.md`, and `LICENSE`).
-`locale/en.json` and `locale/zh.json` declare `meta.detail` pointing at those
-documents, so DSH's Plugin Manager page shows the one-line description instead
-of the full package README above the embedded configuration view; the minimal
-`dist` README stays for browsing the branch on GitHub.
+`README.md`, `README.zh.md`, and `LICENSE`. The pre-built `dist` branch ships
+the same full `README.md` and `README.zh.md` in its generated package's
+`files` (`lib`, `locale`, `icon.svg`, `cordis.patch.yml`, `README.md`,
+`README.zh.md`, and `LICENSE`). `locale/en.json` and `locale/zh.json` declare
+`meta.detail` pointing at `README.md` and `README.zh.md`, which DSH's tabbed
+Plugin Manager page renders in the details tab separately from the embedded
+configuration view.
 Exports include `.`, `./query`, `./client`, `./query/locale/*.json`,
 `./query/icon`, `./cordis.patch.yml`, `./locale/*.json`, `./icon`, and
 `./package.json`. Runtime engines are Node `^24.22.3 || >=26.13.1` and DSH
-`^0.3.0-rc.1`; host DSH packages are peer dependencies. The plugin version
+`^0.4.0-rc.1`; host DSH packages are peer dependencies. The plugin version
 reported by `GET /status` is read from the nearest matching `package.json` by
 `src/server/version.ts`.
 

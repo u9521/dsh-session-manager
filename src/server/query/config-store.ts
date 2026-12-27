@@ -95,10 +95,7 @@ export class WorkspaceIndexConfigStore {
   async attachStorageDomain(storageDomain?: DomainFacility): Promise<void> {
     if (this.closed) return
     this.storageDomainFacility = storageDomain
-    if (
-      storageDomain !== undefined &&
-      typeof storageDomain.open === 'function'
-    ) {
+    if (storageDomain !== undefined) {
       if (this.domain !== undefined) {
         try {
           await this.domain.close()

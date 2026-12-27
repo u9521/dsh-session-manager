@@ -1226,16 +1226,26 @@ class FakeTracker {
   }
 }
 
+const mainDirectoryByEnvironment = new Map<string, string>()
+
+function environmentIdOf(workspaceId: string): string {
+  return `env-${workspaceId}`
+}
+
 function makeWorkspace(options: {
   id: string
   title: string
-  path: string
+  mainDirectory: string
   sessionIds?: string[]
   events: string[]
 }): Workspace {
+  mainDirectoryByEnvironment.set(
+    environmentIdOf(options.id),
+    options.mainDirectory,
+  )
   return {
     id: options.id,
-    path: options.path,
+    defaultEnvironmentId: environmentIdOf(options.id),
     title: options.title,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
@@ -1247,7 +1257,6 @@ function makeWorkspace(options: {
     detachSession: async (sessionId: SessionId) => {
       options.events.push('detach:' + options.id + ':' + String(sessionId))
     },
-    status: async () => 'ok',
   } as unknown as Workspace
 }
 
@@ -1255,6 +1264,15 @@ function makeRegistry(archived: string[], workspaces: Workspace[]) {
   return {
     archivedSessionIds: archived.map((id) => SessionId(id)),
     list: () => workspaces,
+    environments: {
+      mainDirectory(id: string): string {
+        const dir = mainDirectoryByEnvironment.get(String(id))
+        if (dir === undefined) {
+          throw new Error('unknown environment ' + String(id))
+        }
+        return dir
+      },
+    },
   }
 }
 
@@ -1366,9 +1384,31 @@ function createRollbackEnv(options: CreateRollbackEnvOptions) {
   if (options.beforeOpen !== undefined) {
     persistence.beforeOpen = options.beforeOpen
   }
-  const liveSessions = new Map<string, { id: SessionId }>()
+  const snapshotForLive = new Map(
+    options.snapshots.map((snapshot) => [String(snapshot.header.id), snapshot]),
+  )
+  const liveSessions = new Map<
+    string,
+    {
+      id: SessionId
+      header: SessionHeader | undefined
+      inheritedEventCount: number
+      readEvents: () => Promise<unknown[]>
+    }
+  >()
   for (const id of options.live ?? []) {
-    liveSessions.set(id, { id: SessionId(id) })
+    const snapshot = snapshotForLive.get(id)
+    const location = snapshot?.location
+    liveSessions.set(id, {
+      id: SessionId(id),
+      header: snapshot?.header,
+      inheritedEventCount: 0,
+      readEvents: async () => {
+        if (location?.kind !== 'jsonl') return []
+        const doc = await readV4Jsonl(location.path)
+        return doc.eventLines.map((line) => line.event)
+      },
+    })
   }
   const running = new Set(options.running ?? [])
   const liveAgents = new Map<string, { id: SessionId; status: string }>()
@@ -1869,14 +1909,14 @@ test('RollbackService.execute truncates the root log, cascades post-cut subsessi
       makeWorkspace({
         id: 'ws-1',
         title: 'WS1',
-        path: '/work/root',
+        mainDirectory: '/work/root',
         sessionIds: ['root', ...childIds],
         events,
       }),
       makeWorkspace({
         id: 'ws-2',
         title: 'WS2',
-        path: '/work/other',
+        mainDirectory: '/work/other',
         sessionIds: ['root'],
         events,
       }),

@@ -34,7 +34,7 @@ import {
 } from '../api.ts'
 import { errorMessage } from '../errors.ts'
 import { formatBytes, formatTimestamp, shortId } from '../format.ts'
-import { toTranslator, type Translator } from '../locale/index.ts'
+import type { Translator } from '../locale/index.ts'
 import { Badge, type BadgeVariant, type StateDotVariant } from '../ui/Badge.tsx'
 import { Banner } from '../ui/Banner.tsx'
 import { BatchBar } from '../ui/BatchBar.tsx'
@@ -233,8 +233,8 @@ interface ActiveFilterChipItem {
 }
 
 export interface SearchSectionProps {
-  /** Namespace-bound translator; English is used when omitted. */
-  t?: Translator
+  /** Namespace-bound translator. */
+  t: Translator
   /** Increment to trigger an index status refresh from the parent page. */
   refreshToken?: number
   /** Workspace id supplied by a workspace context-menu jump, when present. */
@@ -273,7 +273,7 @@ export function SearchSection({
   onIndexTasksChanged,
   onTasksActivity,
 }: SearchSectionProps) {
-  const translate = t ?? toTranslator(undefined)
+  const translate = t
   const searchHeadingId = useId()
   const toolsHeadingId = useId()
   const indexHeadingId = useId()

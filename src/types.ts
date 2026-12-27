@@ -63,9 +63,9 @@ export type ApiEndpointKey = keyof typeof API_ENDPOINTS
 /**
  * Methods the official carrier admits on a Fetch route.
  *
- * `DELETE` is deliberately absent: the carrier's route type only accepts GET
- * and POST, so destructive operations are expressed as explicit POST bodies
- * with a `sessionIds` selection instead.
+ * The carrier's route type accepts GET, HEAD and POST. `DELETE` is
+ * deliberately absent: destructive operations are expressed as explicit POST
+ * bodies with a `sessionIds` selection instead.
  */
 export type ApiHttpMethod = 'GET' | 'POST'
 
@@ -123,6 +123,7 @@ export const API_METHODS: Record<ApiEndpointKey, ApiHttpMethod> = {
 export interface ConnectionFetchRoute {
   /** Absolute pathname under `/api`. */
   readonly path: string
+  /** Methods this route owns; the carrier accepts GET, HEAD and POST. */
   readonly methods: readonly ApiHttpMethod[]
   /** Buffered bodies are read by the carrier, subject to its JSON size cap. */
   readonly requestBody: 'buffered'

@@ -16,7 +16,7 @@ import {
 } from '../api.ts'
 import { errorMessage } from '../errors.ts'
 import { formatBytes, formatTimestamp, shortId } from '../format.ts'
-import { toTranslator, type Translator } from '../locale/index.ts'
+import type { Translator } from '../locale/index.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { Banner } from '../ui/Banner.tsx'
 import { BatchBar } from '../ui/BatchBar.tsx'
@@ -172,8 +172,8 @@ function matchesKind(
 }
 
 export interface AttachmentsSectionProps {
-  /** Namespace-bound translator; English is used when omitted. */
-  t?: Translator
+  /** Namespace-bound translator. */
+  t: Translator
   /** Increment to trigger a rescan from the parent page. */
   refreshToken?: number
   /** Best-effort toast notification callback. */
@@ -199,7 +199,7 @@ export function AttachmentsSection({
   onTasksActivity,
   activeScanTask = null,
 }: AttachmentsSectionProps) {
-  const translate = t ?? toTranslator(undefined)
+  const translate = t
   const headingId = useId()
   const ackCheckboxId = useId()
   const [scan, setScan] = useState<AttachmentScanResult | null>(null)

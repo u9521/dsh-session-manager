@@ -22,7 +22,7 @@ import {
   formatVersion,
   shortId,
 } from '../format.ts'
-import { toTranslator, type Translator } from '../locale/index.ts'
+import type { Translator } from '../locale/index.ts'
 import { Badge, type BadgeVariant } from '../ui/Badge.tsx'
 import { Banner } from '../ui/Banner.tsx'
 import { BatchBar } from '../ui/BatchBar.tsx'
@@ -148,7 +148,7 @@ export interface UpgradeSummary {
 
 export interface UpgradeSectionProps {
   /** Namespace-bound translator; English is used when omitted. */
-  t?: Translator
+  t: Translator
   /** Increment to trigger a rescan from the parent page. */
   refreshToken?: number
   /** Called whenever the host status loads, so the page can share backend state. */
@@ -177,7 +177,7 @@ export function UpgradeSection({
   onSummaryChange,
   onTasksActivity,
 }: UpgradeSectionProps) {
-  const translate = t ?? toTranslator(undefined)
+  const translate = t
   const headingId = useId()
   const [status, setStatus] = useState<SessionManagerStatus | null>(null)
   const [scan, setScan] = useState<UpgradeScanResult | null>(null)

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useEffect, useSyncExternalStore, type ReactNode } from 'react'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   IconChevronDownOutlineRegular: () => null,
@@ -14,7 +15,7 @@ import type {
   PropsRenderSlots,
   StandardSourceBinding,
 } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type {} from '../src/client/plugin-manager-types.ts'
+import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import {
   act,
   cleanup,
@@ -71,8 +72,18 @@ import { zh } from '../src/client/locale/zh.ts'
 import { CSS } from '../src/client/styles.ts'
 import { formatBytes } from '../src/client/format.ts'
 import { SearchSection } from '../src/client/panel/SearchSection.tsx'
-import { SessionManagerPage } from '../src/client/panel/SessionManagerPage.tsx'
-import { SessionToolPanelSection } from '../src/client/panel/SessionToolPanelSection.tsx'
+import {
+  SessionManagerPage,
+  type SessionManagerPageProps,
+} from '../src/client/panel/SessionManagerPage.tsx'
+import {
+  createSessionManagerUiStore,
+  type SessionManagerUiState,
+} from '../src/client/panel/ui-store.ts'
+import {
+  SessionToolPanelSection,
+  type SessionToolPanelSectionProps,
+} from '../src/client/panel/SessionToolPanelSection.tsx'
 import {
   parseSearchQuery,
   removeQueryChip,
@@ -90,6 +101,31 @@ import {
 import * as SessionManagerClient from '../src/client/index.ts'
 
 const enT = createTranslator(en)
+const PageTestPortal = ({ children }: { children?: ReactNode }) => (
+  <>{children}</>
+)
+const usePageTestPortal = () => PageTestPortal
+
+function pageTestProps(): SessionManagerPageProps {
+  const instance = createSessionManagerUiStore().create()
+  return {
+    useStore: <Selected,>(
+      selector: (state: SessionManagerUiState) => Selected,
+    ) =>
+      useSyncExternalStore(instance.subscribe, () =>
+        selector(instance.getSnapshot()),
+      ),
+    actions: instance.actions,
+    t: enT,
+    useDocumentPortal: usePageTestPortal,
+    refreshHostSessions: async () => {},
+    navigationStore: createNavigationStore(),
+    openHostSession: () => {},
+    notify: () => {},
+  }
+}
+const TOOL_SESSION_ID =
+  'sess-tool-1' as SessionToolPanelSectionProps['sessionId']
 const zhT = createTranslator(zh)
 
 function makeWorkspace(
@@ -2794,7 +2830,7 @@ describe('SessionManagerPage unified background task center', () => {
           }),
         }),
     })
-    render(<SessionManagerPage t={enT} />)
+    render(<SessionManagerPage {...pageTestProps()} t={enT} />)
 
     await screen.findByText('Total footprint 2 KB')
     expect(screen.getByText('Reclaimable 512 B')).toBeTruthy()
@@ -2869,7 +2905,7 @@ describe('SessionManagerPage unified background task center', () => {
         })
       },
     })
-    render(<SessionManagerPage t={enT} />)
+    render(<SessionManagerPage {...pageTestProps()} t={enT} />)
     await screen.findByRole('region', { name: 'Rebuild index' })
     expect(screen.queryByText('Scan unreferenced attachments')).toBeNull()
     const fold = screen.getByRole('button', {
@@ -2926,7 +2962,7 @@ describe('SessionManagerPage unified background task center', () => {
           },
         }),
     })
-    render(<SessionManagerPage t={enT} />)
+    render(<SessionManagerPage {...pageTestProps()} t={enT} />)
     await screen.findByRole('region', { name: 'Rebuild index' })
     fireEvent.click(screen.getByRole('button', { name: 'Cancel task' }))
     await waitFor(() => {
@@ -2962,7 +2998,7 @@ describe('SessionManagerPage unified background task center', () => {
         return jsonResponse({ ok: true, data: makeTasksStatus() })
       },
     })
-    render(<SessionManagerPage t={enT} />)
+    render(<SessionManagerPage {...pageTestProps()} t={enT} />)
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('Background task error')
     expect(alert.textContent).toContain('sqlite busy')
@@ -2997,7 +3033,7 @@ describe('SessionManagerPage unified background task center', () => {
           data: makeTasksStatus({ recentTasks: [failed] }),
         }),
     })
-    render(<SessionManagerPage t={enT} />)
+    render(<SessionManagerPage {...pageTestProps()} t={enT} />)
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain(
       'Background task failed: Scan unreferenced attachments',
@@ -3023,7 +3059,7 @@ describe('SessionManagerPage unified background task center', () => {
       [API_ENDPOINTS.getSearchToolPolicy]: () =>
         jsonResponse({ ok: true, data: makeToolPolicy() }),
     })
-    render(<SessionManagerPage t={enT} />)
+    render(<SessionManagerPage {...pageTestProps()} t={enT} />)
     const region = await screen.findByRole('region', { name: 'Rebuild index' })
     fireEvent.click(within(region).getByRole('button', { name: 'View tab' }))
     await screen.findByText('Advanced Session Search')
@@ -3051,7 +3087,7 @@ describe('SessionManagerPage unified background task center', () => {
         return jsonResponse({ ok: true, data: makeTasksStatus() })
       },
     })
-    render(<SessionManagerPage t={enT} />)
+    render(<SessionManagerPage {...pageTestProps()} t={enT} />)
     await flush()
     expect(tasksCalls).toBe(1)
     expect(document.querySelector('.dsm-page-tasks')).toBeNull()
@@ -3083,7 +3119,7 @@ describe('SessionManagerPage unified background task center', () => {
         })
       },
     })
-    render(<SessionManagerPage t={enT} />)
+    render(<SessionManagerPage {...pageTestProps()} t={enT} />)
     await flush()
     expect(tasksCalls).toBe(1)
     await act(async () => {
@@ -3149,7 +3185,13 @@ describe('SessionManagerPage unified background task center', () => {
           jsonResponse({ ok: true, data: makeToolPolicy() }),
       })
       const store = createNavigationStore()
-      render(<SessionManagerPage t={enT} navigationStore={store} />)
+      render(
+        <SessionManagerPage
+          {...pageTestProps()}
+          t={enT}
+          navigationStore={store}
+        />,
+      )
       act(() => {
         store.requestNavigation({ tab: 'search' })
       })
@@ -3224,7 +3266,13 @@ describe('SessionManagerPage unified background task center', () => {
       },
     })
     const store = createNavigationStore()
-    render(<SessionManagerPage t={enT} navigationStore={store} />)
+    render(
+      <SessionManagerPage
+        {...pageTestProps()}
+        t={enT}
+        navigationStore={store}
+      />,
+    )
     act(() => {
       store.requestNavigation({ tab: 'oldGenerations' })
     })
@@ -3282,7 +3330,13 @@ describe('SessionManagerPage unified background task center', () => {
       },
     })
     const store = createNavigationStore()
-    render(<SessionManagerPage t={enT} navigationStore={store} />)
+    render(
+      <SessionManagerPage
+        {...pageTestProps()}
+        t={enT}
+        navigationStore={store}
+      />,
+    )
     act(() => {
       store.requestNavigation({ tab: 'archive' })
     })
@@ -3314,6 +3368,7 @@ describe('SessionManagerPage search integration', () => {
     const open = vi.fn()
     render(
       <SessionManagerPage
+        {...pageTestProps()}
         t={enT}
         navigationStore={store}
         openHostSession={open}
@@ -3367,6 +3422,21 @@ describe('SessionManagerPage search integration', () => {
 })
 
 describe('SessionManagerClient workspace context menu', () => {
+  function TestDocumentPortal({
+    children,
+    onKeyDown,
+  }: {
+    children?: ReactNode
+    onKeyDown?: (event: KeyboardEvent) => void
+  }) {
+    useEffect(() => {
+      if (onKeyDown === undefined) return
+      document.addEventListener('keydown', onKeyDown)
+      return () => document.removeEventListener('keydown', onKeyDown)
+    }, [onKeyDown])
+    return <>{children}</>
+  }
+
   async function setupMenuHost() {
     const ctx = new Context()
     applyRenderer(ctx)
@@ -3384,9 +3454,18 @@ describe('SessionManagerClient workspace context menu', () => {
       getSnapshot: () => absentBinding,
       subscribe: () => () => {},
     }
+    ctx.effect(() =>
+      ctx.slots.provideRoot({
+        props: {
+          useDocumentPortal: () => TestDocumentPortal,
+          useDocumentViewport: () => ({ width: 1024, height: 768 }),
+        },
+      }),
+    )
     ctx.slots.installScope('session', {
       current: absentScopeSource,
       bindingSource: () => absentScopeSource,
+      renderArea: (_binding, areaProps) => areaProps.children,
     })
 
     const contributions: Array<Record<string, unknown>> = []
@@ -3419,11 +3498,13 @@ describe('SessionManagerClient workspace context menu', () => {
     ctx.provide('workspaces', { list: workspacesList } as never)
     const openSession = vi.fn()
     ctx.provide('uiWorkspace', { openSession } as never)
+    ctx.provide('sessions', { refresh: async () => {} })
     const openBundle = vi.fn()
     const pluginNavigation = {
       openBundle,
       openItem: vi.fn(),
       openList: vi.fn(),
+      openSection: vi.fn(),
     }
     ctx.provide('pluginNavigation', pluginNavigation as never)
 
@@ -4045,7 +4126,7 @@ describe('SessionToolPanelSection standalone slot', () => {
       },
     })
 
-    render(<SessionToolPanelSection sessionId="sess-tool-1" t={enT} />)
+    render(<SessionToolPanelSection sessionId={TOOL_SESSION_ID} t={enT} />)
     const select = (await screen.findByRole('combobox', {
       name: 'Cross-workspace search override',
     })) as HTMLSelectElement
@@ -4088,7 +4169,7 @@ describe('SessionToolPanelSection standalone slot', () => {
         }),
     })
     const { container } = render(
-      <SessionToolPanelSection sessionId="sess-tool-1" t={enT} />,
+      <SessionToolPanelSection sessionId={TOOL_SESSION_ID} t={enT} />,
     )
     await waitFor(() => expect(calls).toHaveLength(1))
     await flush()
@@ -4113,7 +4194,7 @@ describe('SessionToolPanelSection standalone slot', () => {
           }),
         }),
     })
-    render(<SessionToolPanelSection sessionId="sess-tool-1" t={enT} />)
+    render(<SessionToolPanelSection sessionId={TOOL_SESSION_ID} t={enT} />)
     await screen.findByText(/Base tools hidden/)
   })
 
@@ -4134,7 +4215,7 @@ describe('SessionToolPanelSection standalone slot', () => {
           }),
         }),
     })
-    render(<SessionToolPanelSection sessionId="sess-tool-1" t={enT} />)
+    render(<SessionToolPanelSection sessionId={TOOL_SESSION_ID} t={enT} />)
     await screen.findByText(/Current-session history search only/)
     expect(screen.queryByText(/Base tools hidden/)).toBeNull()
     const select = screen.getByRole('combobox', {

@@ -1,5 +1,5 @@
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots/client'
-import { en, type SessionManagerLocaleKey } from './en.ts'
+import type { SessionManagerLocaleKey } from './en.ts'
 
 export { en, type SessionManagerLocaleKey } from './en.ts'
 export { zh } from './zh.ts'
@@ -46,16 +46,9 @@ export function createTranslator(
   return (key, params) => interpolate(dictionary[key] ?? key, params)
 }
 
-const fallbackTranslator: Translator = createTranslator(en)
-
 /**
  * Widen the framework-injected typed seat to {@link Translator}.
- * Falls back to the English dictionary when a component is rendered directly
- * (tests, standalone previews) without the slot renderer's locale seat.
  */
-export function toTranslator(
-  t: SessionManagerTranslate | undefined,
-): Translator {
-  if (t === undefined) return fallbackTranslator
+export function toTranslator(t: SessionManagerTranslate): Translator {
   return (key, params) => t(key as SessionManagerLocaleKey, params)
 }

@@ -12,18 +12,13 @@ import {
 } from '../api.ts'
 import { errorMessage } from '../errors.ts'
 import { formatBytes, shortId } from '../format.ts'
-import {
-  toTranslator,
-  type SessionManagerTranslate,
-  type Translator,
-} from '../locale/index.ts'
+import type { Translator } from '../locale/index.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { Banner } from '../ui/Banner.tsx'
 import { Button } from '../ui/Button.tsx'
 import { ConfirmDialog, type ConfirmDangerLevel } from '../ui/ConfirmDialog.tsx'
 import { IconRefresh, IconWarningTriangle } from '../ui/Icons.tsx'
 import { Modal } from '../ui/Modal.tsx'
-import type { DocumentPortalFactory } from '../ui/PortalContext.tsx'
 import { SkeletonList } from '../ui/Skeleton.tsx'
 import {
   restoreDraftAndReload,
@@ -37,10 +32,8 @@ export interface RollbackConfirmModalProps {
   cutSeq: number
   /** Optional durable message id used for secondary verification. */
   messageId?: string
-  /** Namespace-bound translator; English is used when omitted. */
-  t?: Translator | SessionManagerTranslate
-  /** Optional host document portal factory when rendered outside PortalProvider. */
-  useDocumentPortal?: DocumentPortalFactory
+  /** Namespace-bound translator. */
+  t: Translator
   /** Called to close the modal (ignored while execution is in flight). */
   onClose: () => void
   /** Optional draft-restore override (tests). */
@@ -124,16 +117,12 @@ export function RollbackConfirmModal({
   cutSeq,
   messageId,
   t,
-  useDocumentPortal,
   onClose,
   restoreDraft = restoreDraftAndReload,
   writeDraft = writeRollbackDraftToStorage,
   reload,
 }: RollbackConfirmModalProps) {
-  const translate: Translator =
-    t === undefined
-      ? toTranslator(undefined)
-      : (key, params) => t(key as never, params)
+  const translate = t
   const [preview, setPreview] = useState<RollbackInspectResult | null>(null)
   const [inspecting, setInspecting] = useState(true)
   const [inspectError, setInspectError] = useState<unknown>(null)
@@ -311,7 +300,6 @@ export function RollbackConfirmModal({
         closeLabel={translate('panel.closeDialog')}
         dismissible={false}
         maxWidth={560}
-        useDocumentPortal={useDocumentPortal}
         footer={
           <Button variant="primary" size="md" onClick={reloadPage}>
             {translate('rollback.modal.reloadNow')}
@@ -414,7 +402,6 @@ export function RollbackConfirmModal({
         ) : undefined
       }
       maxWidth={560}
-      useDocumentPortal={useDocumentPortal}
     >
       {executeError !== null ? (
         <Banner

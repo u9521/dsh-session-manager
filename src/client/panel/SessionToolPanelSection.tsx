@@ -3,9 +3,15 @@ import type {
   CrossWorkspaceMode,
   GetSessionToolPolicyResult,
 } from '../../types.ts'
+import type {
+  PropsLocale,
+  PropsRuntime,
+} from '@deepseek-ai/dsh-client-ui-slots/client'
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import type {} from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import { getSessionToolPolicy, updateSessionToolPolicy } from '../api.ts'
 import { errorMessage } from '../errors.ts'
-import { toTranslator, type SessionManagerTranslate } from '../locale/index.ts'
+import { toTranslator } from '../locale/index.ts'
 import { Banner } from '../ui/Banner.tsx'
 
 const CROSS_MODES: readonly CrossWorkspaceMode[] = [
@@ -14,12 +20,11 @@ const CROSS_MODES: readonly CrossWorkspaceMode[] = [
   'disabled',
 ]
 
-export interface SessionToolPanelSectionProps {
-  /** Session shown by the host conversation panel (session-scoped slot). */
-  sessionId: string
-  /** Namespace-bound translator injected by the locale seat. */
-  t?: SessionManagerTranslate
-}
+export type SessionToolPanelSectionProps = Pick<
+  PropsRuntime<'conversation.session.panel.section'>,
+  'sessionId'
+> &
+  PropsLocale<'sessionManager'>
 
 /**
  * Standalone session-panel section for the per-session cross-workspace search

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useEffect, type ReactNode } from 'react'
 
 // dsh-client-locale/src/client/index.ts statically imports LanguageRow.tsx and
 // settings-store.ts for its apply() entry, which pull in packages not installed
@@ -18,7 +19,7 @@ import type {
   StandardSourceBinding,
 } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import type {} from '../src/client/plugin-manager-types.ts'
+import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import {
   act,
   cleanup,
@@ -396,6 +397,21 @@ function summaryOf(snapshot: UpgradeJobSnapshot): UpgradeJobSummary {
   }
 }
 
+function TestDocumentPortal({
+  children,
+  onKeyDown,
+}: {
+  children?: ReactNode
+  onKeyDown?: (event: KeyboardEvent) => void
+}) {
+  useEffect(() => {
+    if (onKeyDown === undefined) return
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [onKeyDown])
+  return <>{children}</>
+}
+
 async function setupPluginHost(
   options: {
     beforePlugin?: (ctx: Context) => void
@@ -417,9 +433,18 @@ async function setupPluginHost(
     getSnapshot: () => absentBinding,
     subscribe: () => () => {},
   }
+  ctx.effect(() =>
+    ctx.slots.provideRoot({
+      props: {
+        useDocumentPortal: () => TestDocumentPortal,
+        useDocumentViewport: () => ({ width: 1024, height: 768 }),
+      },
+    }),
+  )
   ctx.slots.installScope('session', {
     current: absentScopeSource,
     bindingSource: () => absentScopeSource,
+    renderArea: (_binding, areaProps) => areaProps.children,
   })
 
   function TestRoot({
@@ -447,13 +472,41 @@ async function setupPluginHost(
         'conversation.view': { kind: 'list', scope: 'root' },
         'conversation.session.panel.section': {
           kind: 'list',
-          scope: 'root',
+          scope: 'session',
         },
-        'conversation.chat.user-actions': { kind: 'list', scope: 'root' },
+        'conversation.chat.user-actions': {
+          kind: 'list',
+          scope: 'session',
+        },
       },
     },
     TestRoot,
   )
+  ctx.provide('contextMenus', {
+    register: () => () => {},
+    notify: () => {},
+  })
+  ctx.provide('workspaces', {
+    list: {
+      getSnapshot: () => ({
+        items: [],
+        archivedSessionIds: [],
+        pinnedSessionIds: [],
+        state: 'idle',
+        phase: 'ready',
+        error: null,
+      }),
+      subscribe: () => () => {},
+    },
+  })
+  ctx.provide('sessions', { refresh: async () => {} })
+  ctx.provide('uiWorkspace', { openSession: () => {} })
+  ctx.provide('pluginNavigation', {
+    openBundle: () => {},
+    openItem: () => {},
+    openList: () => {},
+    openSection: () => {},
+  })
   options.beforePlugin?.(ctx)
   const fiber = ctx.plugin(SessionManagerClient)
   await fiber.inertia

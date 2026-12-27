@@ -5,28 +5,34 @@
  * page (`plugins.bundle.config`), the archive-delete and rollback overlays to
  * `shell.overlay`, the session-panel search tool section, the user-message
  * rollback action, the archived-session and workspace context-menu entries,
- * its bilingual dictionaries, and the scoped stylesheet. Everything is installed
- * through `ctx.effect` (or the injected child fiber), so plugin unload removes
- * the style element, slot entries, menu contribution, and dictionaries cleanly.
+ * its bilingual dictionaries, and the scoped stylesheet. Contributions run in
+ * fiber-owned `ctx.effect`, `ctx.slots.inject`, and `ctx.inject` scopes, so
+ * plugin unload (or host service teardown) removes them cleanly.
  */
 import { createElement } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 // Side-effect type imports: they bring in the cordis Context augmentation for
-// the typed `slots` registry, the `locale` service, the `shell.overlay`
-// layout contract, the Plugin Manager slot and navigation contracts, the
-// context-menu capability, and the
-// workspace/session controllers. They are type-only, so they never reach the
-// client bundle.
+// the typed `slots` registry, `locale` service, `shell.overlay` layout contract,
+// Plugin Manager config slot and `pluginNavigation` service, Chat user-action
+// and session-panel slot contracts, standard slot selector/portal hooks, and
+// the context-menu, workspace, and session services. They never emit runtime
+// imports into the client bundle.
 import type {} from '@deepseek-ai/dsh-client-modules/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import type {} from './plugin-manager-types.ts'
+import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
+import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import type {} from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type { PluginConfigViewProps } from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { PLUGIN_ID } from '../types.ts'
 import { unarchiveArchived } from './api.ts'
 import { errorMessage } from './errors.ts'
@@ -52,371 +58,24 @@ export { NS }
 
 function SessionManagerBundleConfig({
   view: _view,
+  form: _form,
   ...props
-}: SessionManagerPageProps & { readonly view?: 'summary' | 'page' }) {
+}: SessionManagerPageProps & PluginConfigViewProps) {
   return createElement(SessionManagerPage, { ...props, embedded: true })
 }
 
 export const name = 'session-manager-client'
-export const inject = ['slots', 'locale']
-
-/** Structural observable source accepted by the context-menu `observe` contract. */
-interface ObservableSource<T = unknown> {
-  getSnapshot(): T
-  subscribe(listener: () => void): () => void
-}
-
-/** Minimal face of the host session controller used for post-delete refresh. */
-interface HostSessionsService {
-  refresh?: () => Promise<void>
-}
-
-/** Minimal face of the host context-menus service used for toast notifications. */
-interface HostContextMenusService {
-  notify?: (text: string, success?: boolean) => void
-}
-
-function asObservableSource(value: unknown): ObservableSource | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const candidate = value as { getSnapshot?: unknown; subscribe?: unknown }
-  if (
-    typeof candidate.getSnapshot !== 'function' ||
-    typeof candidate.subscribe !== 'function'
-  ) {
-    return undefined
-  }
-  return candidate as unknown as ObservableSource
-}
-
-function asHostSessions(value: unknown): HostSessionsService | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const candidate = value as { refresh?: unknown }
-  if (typeof candidate.refresh !== 'function') return undefined
-  return candidate as HostSessionsService
-}
-
-function asHostContextMenus(
-  value: unknown,
-): HostContextMenusService | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const candidate = value as { notify?: unknown }
-  if (typeof candidate.notify !== 'function') return undefined
-  return candidate as HostContextMenusService
-}
-
-function readContextService(ctx: Context, name: string): unknown {
-  try {
-    const holder = ctx as unknown as { get?: (key: string) => unknown }
-    if (typeof holder.get !== 'function') return undefined
-    return holder.get(name)
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Build a best-effort toast notifier backed by `contextMenus.notify`.
- *
- * Failures and missing services degrade silently so plugin panels and overlays
- * can call `notify` safely in minimal host or test environments.
- */
-function createHostNotifier(
-  ctx: Context,
-): (text: string, success?: boolean) => void {
-  let injected: HostContextMenusService | undefined
-
-  const ctxInject = (ctx as unknown as { inject?: unknown }).inject
-  if (typeof ctxInject === 'function') {
-    try {
-      ;(
-        ctxInject as (
-          deps: readonly string[],
-          callback: (child: Context) => void,
-        ) => unknown
-      ).call(ctx, ['contextMenus'], (menuCtx) => {
-        try {
-          const service =
-            asHostContextMenus(readContextService(menuCtx, 'contextMenus')) ??
-            asHostContextMenus(
-              (menuCtx as unknown as { contextMenus?: unknown }).contextMenus,
-            )
-          injected = service
-          const cleanup = (): void => {
-            if (injected === service) injected = undefined
-          }
-          const effect = (menuCtx as unknown as { effect?: unknown }).effect
-          if (typeof effect === 'function') {
-            menuCtx.effect(
-              () => cleanup,
-              'session-manager: contextMenus notify',
-            )
-          }
-        } catch {
-          // Minimal mock contexts may not expose an effect scope.
-        }
-      })
-    } catch {
-      // Minimal mock contexts may not implement dependency injection.
-    }
-  }
-
-  return (text: string, success = true): void => {
-    try {
-      const service =
-        asHostContextMenus(readContextService(ctx, 'contextMenus')) ??
-        asHostContextMenus(
-          (ctx as unknown as { contextMenus?: unknown }).contextMenus,
-        ) ??
-        injected
-      service?.notify?.(text, success)
-    } catch {
-      // Notification is best-effort UI feedback.
-    }
-  }
-}
-
-/**
- * Build a best-effort refresher for the host session list.
- *
- * The service is read from the context on every call (so late provisioning or
- * replacement is honored) and is also observed through `ctx.inject` when the
- * runtime supports dependency injection. Failures never escape.
- */
-function createHostSessionRefresher(ctx: Context): () => Promise<void> {
-  let injected: HostSessionsService | undefined
-
-  const ctxInject = (ctx as unknown as { inject?: unknown }).inject
-  if (typeof ctxInject === 'function') {
-    try {
-      ;(
-        ctxInject as (
-          deps: readonly string[],
-          callback: (child: Context) => void,
-        ) => unknown
-      ).call(ctx, ['sessions'], (sessionCtx) => {
-        try {
-          const service =
-            asHostSessions(readContextService(sessionCtx, 'sessions')) ??
-            asHostSessions(
-              (sessionCtx as unknown as { sessions?: unknown }).sessions,
-            )
-          injected = service
-          const cleanup = (): void => {
-            if (injected === service) injected = undefined
-          }
-          const effect = (sessionCtx as unknown as { effect?: unknown }).effect
-          if (typeof effect === 'function') {
-            sessionCtx.effect(() => cleanup, 'session-manager: host sessions')
-          }
-        } catch {
-          // Minimal mock contexts may not expose an effect scope.
-        }
-      })
-    } catch {
-      // Minimal mock contexts may not implement dependency injection.
-    }
-  }
-
-  return async (): Promise<void> => {
-    try {
-      const sessions =
-        asHostSessions(readContextService(ctx, 'sessions')) ?? injected
-      if (sessions === undefined) return
-      await sessions.refresh?.()
-    } catch {
-      // Host refresh is best-effort; deletion already succeeded.
-    }
-  }
-}
-
-/** Minimal face of the host workspace navigation service used to open a session. */
-interface HostUiWorkspaceService {
-  openSession?: (sessionId: string) => void
-}
-
-/** Minimal face of the host Plugin Manager navigation service. */
-interface HostPluginNavigationService {
-  openBundle?: (packageName: string) => void
-}
+export const inject = ['slots', 'locale'] as const
 
 const SESSION_PANEL_SECTION_SLOT = 'conversation.session.panel.section'
 const SESSION_PANEL_TOOL_SECTION_ID = 'session-manager.search-tools'
 
-/** Structural face of the slot registry for slots declared by other plugins. */
-interface DynamicSlotsService {
-  inject(key: string, callback: () => (() => void) | undefined): () => void
-  register(options: Record<string, unknown>, component: unknown): () => void
-}
-
-function asDynamicSlots(value: unknown): DynamicSlotsService | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const candidate = value as {
-    inject?: unknown
-    register?: unknown
-  }
-  if (
-    typeof candidate.inject !== 'function' ||
-    typeof candidate.register !== 'function'
-  ) {
-    return undefined
-  }
-  return candidate as unknown as DynamicSlotsService
-}
-
-function asHostUiWorkspace(value: unknown): HostUiWorkspaceService | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const candidate = value as { openSession?: unknown }
-  if (typeof candidate.openSession !== 'function') return undefined
-  return candidate as HostUiWorkspaceService
-}
-
-function asHostPluginNavigation(
-  value: unknown,
-): HostPluginNavigationService | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const candidate = value as { openBundle?: unknown }
-  if (typeof candidate.openBundle !== 'function') return undefined
-  return candidate as HostPluginNavigationService
-}
-
-function readInjectedService(
-  ctx: Context,
-  name: string,
-  key: 'uiWorkspace' | 'pluginNavigation',
-): unknown {
-  try {
-    const fromChild = readContextService(ctx, name)
-    if (fromChild !== undefined) return fromChild
-    return (ctx as unknown as Record<string, unknown>)[key]
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Build a best-effort host session opener.
- *
- * The uiWorkspace service is read from the context on every call (so late
- * provisioning or replacement is honored) and observed through ctx.inject when
- * supported. Missing services and thrown errors degrade silently.
- */
-function createHostSessionOpener(ctx: Context): (sessionId: string) => void {
-  let injected: HostUiWorkspaceService | undefined
-
-  const ctxInject = (ctx as unknown as { inject?: unknown }).inject
-  if (typeof ctxInject === 'function') {
-    try {
-      ;(
-        ctxInject as (
-          deps: readonly string[],
-          callback: (child: Context) => void,
-        ) => unknown
-      ).call(ctx, ['uiWorkspace'], (workspaceCtx) => {
-        try {
-          const service =
-            asHostUiWorkspace(
-              readInjectedService(workspaceCtx, 'uiWorkspace', 'uiWorkspace'),
-            ) ??
-            asHostUiWorkspace(
-              (workspaceCtx as unknown as { uiWorkspace?: unknown })
-                .uiWorkspace,
-            )
-          injected = service
-          const cleanup = (): void => {
-            if (injected === service) injected = undefined
-          }
-          const effect = (workspaceCtx as unknown as { effect?: unknown })
-            .effect
-          if (typeof effect === 'function') {
-            workspaceCtx.effect(() => cleanup, 'session-manager: ui workspace')
-          }
-        } catch {
-          // Minimal mock contexts may not expose an effect scope.
-        }
-      })
-    } catch {
-      // Minimal mock contexts may not implement dependency injection.
-    }
-  }
-
-  return (sessionId: string): void => {
-    try {
-      const service =
-        asHostUiWorkspace(readContextService(ctx, 'uiWorkspace')) ??
-        asHostUiWorkspace(
-          (ctx as unknown as { uiWorkspace?: unknown }).uiWorkspace,
-        ) ??
-        injected
-      service?.openSession?.(sessionId)
-    } catch {
-      // Host navigation is best-effort.
-    }
-  }
-}
-
-/**
- * Build a best-effort plugin settings page opener through `pluginNavigation`.
- */
-function createPluginBundleOpener(ctx: Context): (packageName: string) => void {
-  let injected: HostPluginNavigationService | undefined
-
-  const ctxInject = (ctx as unknown as { inject?: unknown }).inject
-  if (typeof ctxInject === 'function') {
-    try {
-      ;(
-        ctxInject as (
-          deps: readonly string[],
-          callback: (child: Context) => void,
-        ) => unknown
-      ).call(ctx, ['pluginNavigation'], (navCtx) => {
-        try {
-          const service =
-            asHostPluginNavigation(
-              readInjectedService(
-                navCtx,
-                'pluginNavigation',
-                'pluginNavigation',
-              ),
-            ) ??
-            asHostPluginNavigation(
-              (navCtx as unknown as { pluginNavigation?: unknown })
-                .pluginNavigation,
-            )
-          injected = service
-          const cleanup = (): void => {
-            if (injected === service) injected = undefined
-          }
-          const effect = (navCtx as unknown as { effect?: unknown }).effect
-          if (typeof effect === 'function') {
-            navCtx.effect(() => cleanup, 'session-manager: plugin navigation')
-          }
-        } catch {
-          // Minimal mock contexts may not expose an effect scope.
-        }
-      })
-    } catch {
-      // Minimal mock contexts may not implement dependency injection.
-    }
-  }
-
-  return (packageName: string): void => {
-    try {
-      const service =
-        asHostPluginNavigation(readContextService(ctx, 'pluginNavigation')) ??
-        asHostPluginNavigation(
-          (ctx as unknown as { pluginNavigation?: unknown }).pluginNavigation,
-        ) ??
-        injected
-      service?.openBundle?.(packageName)
-    } catch {
-      // Plugin settings navigation is best-effort.
-    }
-  }
-}
-
 /**
  * Install dictionaries, styles, and all slot/menu contributions for this
- * plugin's fiber lifetime.
+ * plugin's fiber lifetime. Optional host capabilities activate through
+ * `ctx.inject` once their services are provided and dispose with their child
+ * fiber; slot registrations use `ctx.slots.inject` so undeclared slots activate
+ * as soon as their owner declares them.
  * @param ctx - browser plugin context with `slots` and `locale` injected.
  */
 export function apply(ctx: Context): void {
@@ -436,275 +95,220 @@ export function apply(ctx: Context): void {
   }, 'session-manager: styles')
 
   const t = ctx.locale.bind(NS)
+  const translate = toTranslator(t)
   const uiStore = createSessionManagerUiStore()
   const deleteStore = createArchiveDeleteDialogStore()
   const rollbackStore = createRollbackStore()
-  const refreshHostSessions = createHostSessionRefresher(ctx)
   const navigationStore = createNavigationStore()
-  const openHostSession = createHostSessionOpener(ctx)
-  const openPluginBundle = createPluginBundleOpener(ctx)
-  const notify = createHostNotifier(ctx)
 
-  ctx.effect(
-    () =>
-      ctx.slots.inject('plugins.bundle.config', () =>
-        ctx.slots.register(
-          {
-            name: 'plugins.bundle.config',
-            key: PLUGIN_ID,
-            locale: NS,
-            store: uiStore,
-            inject: () => ({
-              refreshHostSessions,
-              navigationStore,
-              openHostSession,
-              notify,
-            }),
-          },
-          SessionManagerBundleConfig,
-        ),
-      ),
-    'session-manager: plugin settings page',
-  )
+  ctx.inject(['sessions', 'contextMenus', 'uiWorkspace'], (hostCtx) => {
+    // Host `dsh-session` also merges `Context.sessions: SessionStore` into the
+    // shared Cordis Context interface; on the client runtime `'sessions'` is ISessions.
+    const sessions = hostCtx.sessions as unknown as ISessions
+    const refreshHostSessions = async (): Promise<void> => {
+      await sessions.refresh().catch(() => {})
+    }
+    const openHostSession = (sessionId: string): void => {
+      hostCtx.uiWorkspace.openSession(sessionId as SessionId)
+    }
+    const notify = (text: string, success?: boolean): void => {
+      hostCtx.contextMenus.notify(text, success)
+    }
 
-  const dynamicSlots = asDynamicSlots(
-    (ctx as unknown as { slots?: unknown }).slots,
-  )
-  if (dynamicSlots !== undefined) {
-    ctx.effect(
-      () =>
-        dynamicSlots.inject(SESSION_PANEL_SECTION_SLOT, () =>
-          dynamicSlots.register(
-            {
-              name: SESSION_PANEL_SECTION_SLOT,
-              id: SESSION_PANEL_TOOL_SECTION_ID,
-              order: 120,
-              locale: NS,
-              label: () => t('search.sessionPanel.title'),
-            },
-            SessionToolPanelSection,
-          ),
-        ),
-      'session-manager: session tool panel section',
-    )
-  }
-
-  if (dynamicSlots !== undefined) {
-    ctx.effect(
-      () =>
-        dynamicSlots.inject('conversation.chat.user-actions', () =>
-          dynamicSlots.register(
-            {
-              name: 'conversation.chat.user-actions',
-              id: 'session-manager.rollback-action',
-              order: 20,
-              locale: NS,
-              inject: () => ({ rollbackStore }),
-            },
-            UserMessageRollbackAction,
-          ),
-        ),
-      'session-manager: rollback action',
-    )
-  }
-
-  ctx.effect(
-    () =>
-      ctx.slots.inject('shell.overlay', () =>
-        ctx.slots.register(
-          {
-            name: 'shell.overlay',
-            id: 'session-manager.delete-dialog',
-            locale: NS,
-            inject: () => ({ deleteStore, refreshHostSessions, notify }),
-          },
-          ArchiveDeleteOverlay,
-        ),
-      ),
-    'session-manager: delete dialog overlay',
-  )
-
-  ctx.effect(
-    () =>
-      ctx.slots.inject('shell.overlay', () =>
-        ctx.slots.register(
-          {
-            name: 'shell.overlay',
-            id: 'session-manager.rollback-dialog',
-            locale: NS,
-            inject: () => ({ rollbackStore }),
-          },
-          RollbackOverlay,
-        ),
-      ),
-    'session-manager: rollback dialog overlay',
-  )
-
-  const installMenu = (menuCtx: Context): void => {
-    const registerMenus = (): (() => void) => {
-      const disposeSession = menuCtx.contextMenus.register({
-        id: 'sessionManager.deleteArchived',
-        target: 'session',
-        order: 700,
-        observe: () => {
-          const sources: ObservableSource[] = [menuCtx.workspaces.list]
-          const localeSource = asObservableSource(
-            (menuCtx as unknown as { locale?: unknown }).locale,
-          )
-          if (localeSource !== undefined) sources.push(localeSource)
-          return sources
+    hostCtx.slots.inject('plugins.bundle.config', () =>
+      hostCtx.slots.register(
+        {
+          name: 'plugins.bundle.config',
+          key: PLUGIN_ID,
+          locale: NS,
+          store: uiStore,
+          inject: () => ({
+            refreshHostSessions,
+            navigationStore,
+            openHostSession,
+            notify,
+          }),
         },
-        resolve: ({ sessionId, displayTitle }) => {
-          let archived = false
-          try {
-            archived = menuCtx.workspaces.list
-              .getSnapshot()
-              .archivedSessionIds.includes(sessionId)
-          } catch {
-            archived = false
-          }
-          if (!archived) return []
-          return [
-            {
-              id: 'unarchiveArchived',
-              label: t('contextMenu.unarchiveArchived'),
-              separatorBefore: true,
-              afterContent: true,
-              run: async () => {
-                try {
-                  const result = await unarchiveArchived({
-                    sessionIds: [sessionId],
-                  })
-                  if (result.errors.length > 0) {
-                    const detail = result.errors
-                      .map((item) => item.message)
-                      .join('; ')
-                    try {
-                      menuCtx.contextMenus.notify(
-                        t('archive.unarchiveFailed', { error: detail }),
-                        false,
-                      )
-                    } catch {
-                      // Notification is best-effort UI feedback.
-                    }
-                  } else if (result.unarchivedSessionIds.length > 0) {
-                    try {
-                      menuCtx.contextMenus.notify(
-                        t('archive.notifyUnarchived', {
-                          count: result.unarchivedSessionIds.length,
-                        }),
-                        true,
-                      )
-                    } catch {
-                      // Notification is best-effort UI feedback.
-                    }
-                    await refreshHostSessions()
-                  } else if (result.skippedSessionIds.length > 0) {
-                    try {
-                      menuCtx.contextMenus.notify(
-                        t('archive.notifyUnarchivedSkipped', {
-                          skipped: result.skippedSessionIds.length,
-                        }),
-                        true,
-                      )
-                    } catch {
-                      // Notification is best-effort UI feedback.
-                    }
-                  }
-                } catch (error) {
-                  try {
-                    menuCtx.contextMenus.notify(
-                      t('archive.unarchiveFailed', {
-                        error: errorMessage(error, toTranslator(t)),
-                      }),
-                      false,
-                    )
-                  } catch {
-                    // Notification is best-effort UI feedback.
-                  }
-                }
-              },
-            },
-            {
-              id: 'deleteArchived',
-              label: t('contextMenu.deleteArchived'),
-              danger: true,
-              separatorBefore: false,
-              afterContent: true,
-              failureLabel: t('contextMenu.failed'),
-              run: () => {
-                deleteStore.open({
-                  sessionIds: [sessionId],
-                  titleHint: displayTitle,
-                  onCompleted: (result) => {
-                    try {
-                      menuCtx.contextMenus.notify(
-                        t('contextMenu.deleted', {
-                          count: result.deletedSessions.length,
-                          bytes: formatBytes(result.freedBytes),
-                        }),
-                        true,
-                      )
-                    } catch {
-                      // Notification is best-effort UI feedback.
-                    }
-                  },
-                })
-              },
-            },
-          ]
+        SessionManagerBundleConfig,
+      ),
+    )
+
+    hostCtx.slots.inject('shell.overlay', () =>
+      hostCtx.slots.register(
+        {
+          name: 'shell.overlay',
+          id: 'session-manager.delete-dialog',
+          locale: NS,
+          inject: () => ({ deleteStore, refreshHostSessions, notify }),
         },
-      })
-      const disposeWorkspace = menuCtx.contextMenus.register({
-        id: 'sessionManager.workspaceSearch',
-        target: 'workspace',
-        order: 280,
-        resolve: ({ workspaceId }) => [
+        ArchiveDeleteOverlay,
+      ),
+    )
+
+    hostCtx.slots.inject('shell.overlay', () =>
+      hostCtx.slots.register(
+        {
+          name: 'shell.overlay',
+          id: 'session-manager.rollback-dialog',
+          locale: NS,
+          inject: () => ({ rollbackStore }),
+        },
+        RollbackOverlay,
+      ),
+    )
+  })
+
+  ctx.slots.inject(SESSION_PANEL_SECTION_SLOT, () =>
+    ctx.slots.register(
+      {
+        name: SESSION_PANEL_SECTION_SLOT,
+        id: SESSION_PANEL_TOOL_SECTION_ID,
+        order: 120,
+        locale: NS,
+        label: () => translate('search.sessionPanel.title'),
+      },
+      SessionToolPanelSection,
+    ),
+  )
+
+  ctx.slots.inject('conversation.chat.user-actions', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.chat.user-actions',
+        id: 'session-manager.rollback-action',
+        order: 20,
+        locale: NS,
+        inject: () => ({ rollbackStore }),
+      },
+      UserMessageRollbackAction,
+    ),
+  )
+
+  ctx.inject(
+    ['contextMenus', 'workspaces', 'pluginNavigation', 'sessions'],
+    (menuCtx) => {
+      const sessions = menuCtx.sessions as unknown as ISessions
+      installMenu(
+        menuCtx,
+        sessions,
+        { deleteStore, navigationStore },
+        translate,
+      )
+    },
+  )
+}
+
+function installMenu(
+  menuCtx: Context,
+  sessions: ISessions,
+  deps: {
+    deleteStore: ReturnType<typeof createArchiveDeleteDialogStore>
+    navigationStore: ReturnType<typeof createNavigationStore>
+  },
+  translate: ReturnType<typeof toTranslator>,
+): void {
+  const { deleteStore, navigationStore } = deps
+  menuCtx.effect(() => {
+    const disposeSession = menuCtx.contextMenus.register({
+      id: 'sessionManager.deleteArchived',
+      target: 'session',
+      order: 700,
+      observe: () => [menuCtx.workspaces.list, menuCtx.locale],
+      resolve: ({ sessionId, displayTitle }) => {
+        const archived = menuCtx.workspaces.list
+          .getSnapshot()
+          .archivedSessionIds.includes(sessionId)
+        if (!archived) return []
+        return [
           {
-            id: 'workspaceSearch',
-            label: t('contextMenu.workspaceSearch'),
+            id: 'unarchiveArchived',
+            label: translate('contextMenu.unarchiveArchived'),
             separatorBefore: true,
-            run: () => {
-              navigationStore.requestNavigation({ tab: 'search', workspaceId })
-              openPluginBundle(PLUGIN_ID)
+            afterContent: true,
+            run: async () => {
+              try {
+                const result = await unarchiveArchived({
+                  sessionIds: [sessionId],
+                })
+                if (result.errors.length > 0) {
+                  const detail = result.errors
+                    .map((item) => item.message)
+                    .join('; ')
+                  menuCtx.contextMenus.notify(
+                    translate('archive.unarchiveFailed', { error: detail }),
+                    false,
+                  )
+                } else if (result.unarchivedSessionIds.length > 0) {
+                  menuCtx.contextMenus.notify(
+                    translate('archive.notifyUnarchived', {
+                      count: result.unarchivedSessionIds.length,
+                    }),
+                    true,
+                  )
+                  await sessions.refresh().catch(() => {})
+                } else if (result.skippedSessionIds.length > 0) {
+                  menuCtx.contextMenus.notify(
+                    translate('archive.notifyUnarchivedSkipped', {
+                      skipped: result.skippedSessionIds.length,
+                    }),
+                    true,
+                  )
+                }
+              } catch (error) {
+                menuCtx.contextMenus.notify(
+                  translate('archive.unarchiveFailed', {
+                    error: errorMessage(error, translate),
+                  }),
+                  false,
+                )
+              }
             },
           },
-        ],
-      })
-      return () => {
-        disposeSession()
-        disposeWorkspace()
-      }
+          {
+            id: 'deleteArchived',
+            label: translate('contextMenu.deleteArchived'),
+            danger: true,
+            separatorBefore: false,
+            afterContent: true,
+            failureLabel: translate('contextMenu.failed'),
+            run: () => {
+              deleteStore.open({
+                sessionIds: [sessionId],
+                titleHint: displayTitle,
+                onCompleted: (result) => {
+                  menuCtx.contextMenus.notify(
+                    translate('contextMenu.deleted', {
+                      count: result.deletedSessions.length,
+                      bytes: formatBytes(result.freedBytes),
+                    }),
+                    true,
+                  )
+                },
+              })
+            },
+          },
+        ]
+      },
+    })
+    const disposeWorkspace = menuCtx.contextMenus.register({
+      id: 'sessionManager.workspaceSearch',
+      target: 'workspace',
+      order: 280,
+      resolve: ({ workspaceId }) => [
+        {
+          id: 'workspaceSearch',
+          label: translate('contextMenu.workspaceSearch'),
+          separatorBefore: true,
+          run: () => {
+            navigationStore.requestNavigation({ tab: 'search', workspaceId })
+            menuCtx.pluginNavigation.openBundle(PLUGIN_ID)
+          },
+        },
+      ],
+    })
+    return () => {
+      disposeSession()
+      disposeWorkspace()
     }
-    const effect = (menuCtx as unknown as { effect?: unknown }).effect
-    if (typeof effect === 'function') {
-      try {
-        menuCtx.effect(registerMenus, 'session-manager: context menus')
-      } catch {
-        // Ignore registration failures on minimal mock contexts.
-      }
-      return
-    }
-    try {
-      registerMenus()
-    } catch {
-      // Minimal mock contexts may not expose an effect scope.
-    }
-  }
-
-  const ctxInject = (ctx as unknown as { inject?: unknown }).inject
-  if (typeof ctxInject === 'function') {
-    try {
-      ;(
-        ctxInject as (
-          deps: readonly string[],
-          callback: (child: Context) => void,
-        ) => unknown
-      ).call(ctx, ['contextMenus', 'workspaces'], (menuCtx) => {
-        installMenu(menuCtx)
-      })
-    } catch {
-      // Minimal mock contexts may not implement dependency injection.
-    }
-  }
+  }, 'session-manager: context menus')
 }

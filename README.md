@@ -53,7 +53,7 @@ Repository: [u9521/dsh-session-manager](https://github.com/u9521/dsh-session-man
 
 ## Requirements
 
-- **DeepSeek Harness** `^0.3.0-rc.1`
+- **DeepSeek Harness** `^0.4.0-rc.1`
 - **Node.js** `^24.22.3 || >=26.13.1`
 - **pnpm** — required both for building from source and because `dsh plugin --profile web add` forwards to pnpm internally. Enable it with `corepack enable`, or install it with `npm install -g pnpm` (see [pnpm installation](https://pnpm.io/installation)). The repository pins its pnpm version via `packageManager` in `package.json`.
 - The JSONL persistence backend for format upgrade, legacy generation cleanup, archive deletion, and rollback
@@ -167,7 +167,7 @@ Then **restart web** (`dsh web`) and **hard-refresh** your browser (`Ctrl+Shift+
 
 Open Session Manager from these entry points:
 
-- **Plugins page**: go to **Plugins → Installed → Session Manager**. Session Manager opens as an embedded configuration view in its plugin settings page, so the plugin no longer occupies sidebar space; the page shows the short one-line description declared by `meta.detail` (`docs/DETAIL.md` / `docs/DETAIL.zh.md`) instead of the full README.
+- **Plugins page**: go to **Plugins → Installed → Session Manager**. Session Manager opens as an embedded configuration view in the settings tab of its plugin page (no sidebar space occupied), while the details tab renders the full localized README declared by `meta.detail` (`README.md` / `README.zh.md`).
 - **Workspace context menu**: choose **Search sessions in this workspace** to jump directly to the plugin settings page and focus the Search & Index tab for that workspace.
 - **Session context menu**: archived sessions expose **Unarchive session** and **Delete archived session permanently**.
 - **Message actions**: each user message has a **Roll back** button that opens the rollback preview; it is disabled while the session is running.

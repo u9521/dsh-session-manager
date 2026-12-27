@@ -1,9 +1,18 @@
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
-// dsh-client-locale and dsh-client-ui-renderer source entrypoints import
-// packages that are only devDependencies of those upstream packages and are
-// not installed in this plugin workspace.
+// Minimal runtime stubs and source aliases for DSH 0.4.0-rc.1 client packages:
+// - Published lib/client.js files of dsh-client-locale, dsh-client-ui-renderer,
+//   and dsh-client-ui-slots are window.__ModuleLoader__ closure bundles rather
+//   than ESM, so resolve aliases below point /client imports at their TypeScript
+//   source entrypoints.
+// - Those source entrypoints (and renderer's bind.ts) import packages that are
+//   only devDependencies of the upstream packages and are not installed in this
+//   plugin workspace: @deepseek-ai/dsh-client-ui-primitives and
+//   use-sync-external-store/shim/with-selector.
+// - @deepseek-ai/dsh-client-store's real engine imports zustand and immer, which
+//   are likewise upstream devDependencies and unavailable here, so a minimal
+//   defineStore stub preserving 0.4 whole-value JSON persistence is kept.
 const STUB_MODULES = {
   '@deepseek-ai/dsh-client-ui-primitives/client':
     'export const IconChevronDownOutlineRegular = () => null; export const Menu = () => null;',
@@ -111,6 +120,8 @@ function stubUninstalledDshDeps() {
 export default defineConfig({
   plugins: [stubUninstalledDshDeps()],
   resolve: {
+    // Upstream source entrypoints (see note above); lib/client.js is a
+    // window.__ModuleLoader__ bundle that cannot be imported as ESM.
     alias: {
       '@deepseek-ai/dsh-client-ui-slots/client': fromRoot(
         './node_modules/@deepseek-ai/dsh-client-ui-slots/src/client/index.ts',

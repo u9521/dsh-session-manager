@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ComponentProps } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
+import type {
+  ChatNodeStore,
+  ChatSnapshot,
+} from '@deepseek-ai/dsh-client-ui-chat/client'
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import {
   act,
   cleanup,
@@ -363,11 +369,38 @@ describe('rollback draft restore', () => {
   })
 })
 
-type UseChat = NonNullable<UserMessageRollbackActionProps['useChat']>
-type UseSession = NonNullable<UserMessageRollbackActionProps['useSession']>
-type UseSessions = NonNullable<UserMessageRollbackActionProps['useSessions']>
-type UseWorkspaces = NonNullable<
-  UserMessageRollbackActionProps['useWorkspaces']
+type UseChat = UserMessageRollbackActionProps['useChat']
+type UseSession = UserMessageRollbackActionProps['useSession']
+type UseSessions = UserMessageRollbackActionProps['useSessions']
+type UseWorkspaces = UserMessageRollbackActionProps['useWorkspaces']
+type ActionMessageId = UserMessageRollbackActionProps['messageId']
+type ActionSessionId = UserMessageRollbackActionProps['sessionId']
+
+const MESSAGE_ID = 'm1' as ActionMessageId
+const SESSION_ID = 's1' as ActionSessionId
+
+const InlineTestPortal = ({ children }: { children?: ReactNode }) => (
+  <>{children}</>
+)
+const useTestPortal = () => InlineTestPortal
+
+const globalStandardProps = {
+  useDocumentPortal: useTestPortal,
+  useDocumentViewport: () => ({ width: 1024, height: 768 }),
+  usePanelInfo: () => undefined,
+  useContextMenu: () => ({ getTriggerProps: () => ({}) }),
+  useSessionRetainInfo: () => undefined,
+  useSessionAccess: () => true,
+  useWorkspaceAccess: () => true,
+} as unknown as Pick<
+  UserMessageRollbackActionProps,
+  | 'useDocumentPortal'
+  | 'useDocumentViewport'
+  | 'usePanelInfo'
+  | 'useContextMenu'
+  | 'useSessionRetainInfo'
+  | 'useSessionAccess'
+  | 'useWorkspaceAccess'
 >
 
 function makeHook<Snapshot>(snapshot: Snapshot) {
@@ -378,16 +411,38 @@ function makeHook<Snapshot>(snapshot: Snapshot) {
   }
 }
 
+interface TestChatNode {
+  readonly key: string
+  readonly id: string
+  readonly kind: string
+  readonly anchorSeq: number
+  readonly data: { readonly messageId?: string; readonly seq?: number }
+}
+
+function makeChatSnapshot(nodes: readonly TestChatNode[]): ChatSnapshot {
+  const nodeStore = {
+    values: () => nodes,
+    get: (key: string) => nodes.find((node) => node.key === key),
+  } as unknown as ChatNodeStore
+  return {
+    order: nodes.map((node) => node.key),
+    nodes: nodeStore,
+  } as unknown as ChatSnapshot
+}
+
 function hooks(
   options: {
-    chat?: unknown
+    chat?: ChatSnapshot
     session?: unknown
     sessions?: unknown
     workspaces?: unknown
   } = {},
 ) {
   return {
-    useChat: makeHook(options.chat ?? {}) as unknown as UseChat,
+    ...globalStandardProps,
+    useChat: makeHook(
+      options.chat ?? makeChatSnapshot([]),
+    ) as unknown as UseChat,
     useSession: makeHook(
       options.session ?? { running: false, pendingSubmissions: [] },
     ) as unknown as UseSession,
@@ -397,21 +452,26 @@ function hooks(
     useWorkspaces: makeHook(
       options.workspaces ?? { archivedSessionIds: [] },
     ) as unknown as UseWorkspaces,
+    useProjection: (() =>
+      undefined) as unknown as UserMessageRollbackActionProps['useProjection'],
+    useAccess: (() =>
+      true) as unknown as UserMessageRollbackActionProps['useAccess'],
   }
 }
 
-function chatWithUser(messageId: string, seq: number | undefined) {
-  return {
-    legacy: {
-      nodes: [
-        {
-          kind: 'user',
-          messageId,
-          data: seq === undefined ? {} : { seq },
-        },
-      ],
+function chatWithUser(
+  messageId: string,
+  seq: number | undefined,
+): ChatSnapshot {
+  return makeChatSnapshot([
+    {
+      key: 'user-1',
+      id: messageId,
+      kind: 'user',
+      anchorSeq: seq ?? 99,
+      data: seq === undefined ? { messageId } : { messageId, seq },
     },
-  }
+  ])
 }
 
 describe('UserMessageRollbackAction', () => {
@@ -420,8 +480,8 @@ describe('UserMessageRollbackAction', () => {
     const store = createRollbackStore({ probeCapability: probe })
     const { container } = render(
       <UserMessageRollbackAction
-        messageId="m1"
-        sessionId="s1"
+        messageId={MESSAGE_ID}
+        sessionId={SESSION_ID}
         t={enT}
         rollbackStore={store}
         {...hooks({ chat: chatWithUser('m1', 5) })}
@@ -436,7 +496,7 @@ describe('UserMessageRollbackAction', () => {
 
   it('hides the action for subagent, side, archived, and invalid-seq messages', () => {
     const store = createRollbackStore({ probeCapability: () => true })
-    const cases: Array<Partial<UserMessageRollbackActionProps>> = [
+    const cases: Array<ReturnType<typeof hooks>> = [
       {
         ...hooks({
           chat: chatWithUser('m1', 5),
@@ -469,14 +529,14 @@ describe('UserMessageRollbackAction', () => {
         ...hooks({ chat: chatWithUser('m1', undefined) }),
       },
       {
-        ...hooks({ chat: { legacy: { nodes: [] } } }),
+        ...hooks({ chat: makeChatSnapshot([]) }),
       },
     ]
     for (const overrides of cases) {
       const view = render(
         <UserMessageRollbackAction
-          messageId="m1"
-          sessionId="s1"
+          messageId={MESSAGE_ID}
+          sessionId={SESSION_ID}
           t={enT}
           isSessionSupported={true}
           rollbackStore={store}
@@ -491,18 +551,26 @@ describe('UserMessageRollbackAction', () => {
   it('keeps inherited-history messages rollbackable before the inherited divider', () => {
     const store = createRollbackStore({ probeCapability: () => true })
     const openSpy = vi.spyOn(store, 'open')
-    const chat = {
-      legacy: {
-        nodes: [
-          { kind: 'inherited-history', anchorSeq: 5 },
-          { kind: 'user', messageId: 'm1', data: { seq: 3 } },
-        ],
+    const chat = makeChatSnapshot([
+      {
+        key: 'inherited-1',
+        id: 'inherited-1',
+        kind: 'inherited-history',
+        anchorSeq: 5,
+        data: {},
       },
-    }
+      {
+        key: 'user-1',
+        id: 'm1',
+        kind: 'user',
+        anchorSeq: 3,
+        data: { messageId: 'm1', seq: 3 },
+      },
+    ])
     render(
       <UserMessageRollbackAction
-        messageId="m1"
-        sessionId="s1"
+        messageId={MESSAGE_ID}
+        sessionId={SESSION_ID}
         t={enT}
         isSessionSupported={true}
         rollbackStore={store}
@@ -536,8 +604,8 @@ describe('UserMessageRollbackAction', () => {
     for (const session of cases) {
       const view = render(
         <UserMessageRollbackAction
-          messageId="m1"
-          sessionId="s1"
+          messageId={MESSAGE_ID}
+          sessionId={SESSION_ID}
           t={enT}
           isSessionSupported={true}
           rollbackStore={store}
@@ -559,8 +627,8 @@ describe('UserMessageRollbackAction', () => {
     const openSpy = vi.spyOn(store, 'open')
     render(
       <UserMessageRollbackAction
-        messageId="m1"
-        sessionId="s1"
+        messageId={MESSAGE_ID}
+        sessionId={SESSION_ID}
         t={enT}
         rollbackStore={store}
         {...hooks({ chat: chatWithUser('m1', 5) })}
@@ -580,18 +648,36 @@ describe('UserMessageRollbackAction', () => {
     })
   })
 
-  it('finds user message seqs in the live nodes store as well', () => {
+  it('reads seq from ChatNodeStore values() and skips non-user or mismatched nodes', () => {
     const store = createRollbackStore({ probeCapability: () => true })
     const openSpy = vi.spyOn(store, 'open')
-    const chat = {
-      nodes: new Map([
-        ['m1', { kind: 'user', messageId: 'm1', data: { seq: 9 } }],
-      ]),
-    }
+    const chat = makeChatSnapshot([
+      {
+        key: 'assistant-1',
+        id: 'assistant-1',
+        kind: 'assistant',
+        anchorSeq: 8,
+        data: { messageId: 'm1', seq: 8 },
+      },
+      {
+        key: 'user-other',
+        id: 'm2',
+        kind: 'user',
+        anchorSeq: 7,
+        data: { messageId: 'm2', seq: 7 },
+      },
+      {
+        key: 'user-1',
+        id: 'm1',
+        kind: 'user',
+        anchorSeq: 6,
+        data: { messageId: 'm1', seq: 9 },
+      },
+    ])
     render(
       <UserMessageRollbackAction
-        messageId="m1"
-        sessionId="s1"
+        messageId={MESSAGE_ID}
+        sessionId={SESSION_ID}
         t={enT}
         isSessionSupported={true}
         rollbackStore={store}
@@ -1095,7 +1181,13 @@ describe('RollbackOverlay', () => {
       },
     })
     const store = createRollbackStore({ probeCapability: () => true })
-    render(<RollbackOverlay rollbackStore={store} t={enT} />)
+    render(
+      <RollbackOverlay
+        rollbackStore={store}
+        t={enT}
+        useDocumentPortal={useTestPortal}
+      />,
+    )
     expect(screen.queryByRole('dialog')).toBeNull()
     act(() => {
       store.open({ sessionId: 's1', cutSeq: 5, messageId: 'm1' })

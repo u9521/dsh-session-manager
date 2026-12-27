@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none" role="img" aria-label="Session Manager">
+  <defs>
+    <linearGradient id="dsm-icon-stroke" x1="6.6" y1="14.5" x2="29.4" y2="27.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="45%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Archived session layers: ordered generations stacked behind the active session. -->
+  <line x1="12.4" y1="7" x2="23.6" y2="7" stroke="#6366F1" stroke-opacity="0.65" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="9.5" y1="10.65" x2="26.5" y2="10.65" stroke="#6366F1" stroke-opacity="0.85" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Active session card: rounded chat bubble with translucent wash and cohesive tail. -->
+  <path d="M9.8 14.5H26.2A3.2 3.2 0 0 1 29.4 17.7V22.1A3.2 3.2 0 0 1 26.2 25.3H13.1Q12.2 25.3 11.46 25.81L7.91 28.29Q6.6 29.2 6.6 27.6V17.7A3.2 3.2 0 0 1 9.8 14.5Z" fill="#3B82F6" fill-opacity="0.14" stroke="url(#dsm-icon-stroke)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Message lines: clean, balanced bars representing indexed conversation turns. -->
+  <g stroke="url(#dsm-icon-stroke)" stroke-width="1.8" stroke-linecap="round">
+    <line x1="11.5" y1="18.2" x2="24.5" y2="18.2"/>
+    <line x1="11.5" y1="21.6" x2="19.9" y2="21.6"/>
+  </g>
+</svg>

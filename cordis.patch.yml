@@ -1,0 +1,10 @@
+- id: session-query-sqlite
+  disabled: true
+
+- insert:
+    - id: session-manager-query
+      name: 'dsh-session-manager/query'
+      config:
+        path: !!js dshPath('state', 'session-manager', 'search.db')
+    - id: session-manager
+      name: 'dsh-session-manager'
